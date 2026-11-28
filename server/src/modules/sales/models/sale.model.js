@@ -231,6 +231,7 @@ const saleSchema = new mongoose.Schema(
     },
 
     // Business details saved as snapshots.
+    // Business details saved as historical snapshots.
     businessName: {
       type: String,
       trim: true,
@@ -244,6 +245,12 @@ const saleSchema = new mongoose.Schema(
     },
 
     businessGSTIN: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    businessPAN: {
       type: String,
       trim: true,
       default: "",
@@ -274,6 +281,30 @@ const saleSchema = new mongoose.Schema(
     },
 
     businessPincode: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    businessPhone: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    businessEmail: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    businessWebsite: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    businessLogoUrl: {
       type: String,
       trim: true,
       default: "",

@@ -294,11 +294,18 @@ const createSale = async ({
             businessName: business.businessName,
             businessLegalName: business.legalName,
             businessGSTIN: business.gstin,
+            businessPAN: business.pan,
+
             businessAddress: business.address,
             businessCity: business.city,
             businessState: business.state,
             businessStateCode: business.stateCode,
             businessPincode: business.pincode,
+
+            businessPhone: business.phone,
+            businessEmail: business.email,
+            businessWebsite: business.website,
+            businessLogoUrl: business.logoUrl,
 
             gstRegistrationType: registrationType,
 

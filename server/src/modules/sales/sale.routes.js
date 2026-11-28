@@ -17,6 +17,7 @@ const {
   cancelSaleController,
   getSalesController,
   getSaleByIdController,
+  printSaleController,
 } = require("./sale.controller");
 
 const router = express.Router();
@@ -29,6 +30,9 @@ router.post("/", validate(createSaleSchema), createSaleController);
 
 // Get all sales invoices.
 router.get("/", validate(getSalesSchema), getSalesController);
+
+// Print or save a sales invoice as PDF.
+router.get("/:saleId/print", validate(getSaleByIdSchema), printSaleController);
 
 // Get one sales invoice.
 router.get("/:saleId", validate(getSaleByIdSchema), getSaleByIdController);

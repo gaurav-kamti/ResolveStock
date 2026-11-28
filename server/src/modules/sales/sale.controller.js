@@ -6,6 +6,10 @@ const {
   getSaleById,
 } = require("./sale.service");
 
+const {
+  generateSalesInvoiceHtml,
+} = require("./templates/salesInvoice.template");
+
 // Create a draft sales invoice.
 const createSaleController = async (req, res) => {
   const sale = await createSale({
@@ -13,6 +17,7 @@ const createSaleController = async (req, res) => {
     invoiceDate: req.body.invoiceDate,
     items: req.body.items,
     notes: req.body.notes,
+    placeOfSupplyStateCode: req.body.placeOfSupplyStateCode,
     createdBy: req.user.id,
   });
 
@@ -75,10 +80,19 @@ const getSaleByIdController = async (req, res) => {
   });
 };
 
+const printSaleController = async (req, res) => {
+  const sale = await getSaleById(req.params.saleId);
+
+  const html = generateSalesInvoiceHtml(sale);
+
+  return res.status(200).type("html").send(html);
+};
+
 module.exports = {
   createSaleController,
   completeSaleController,
   cancelSaleController,
   getSalesController,
   getSaleByIdController,
+  printSaleController,
 };
