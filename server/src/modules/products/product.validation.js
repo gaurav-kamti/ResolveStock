@@ -1,9 +1,9 @@
 const { z } = require("zod");
 
-// Validate MongoDB ObjectId
+// Validate MongoDB ObjectId.
 const objectIdSchema = z.string().regex(/^[0-9a-fA-F]{24}$/, "Invalid ID");
 
-// Reusable field validations
+// Reusable field validations.
 const productFields = {
   name: z
     .string()
@@ -46,6 +46,11 @@ const productFields = {
     .min(0, "GST rate cannot be negative")
     .max(100, "GST rate cannot exceed 100"),
 
+  hsnCode: z
+    .string()
+    .trim()
+    .max(20, "HSN/SAC code cannot exceed 20 characters"),
+
   minimumStockLevel: z
     .number()
     .finite("Minimum stock level must be a valid number")
@@ -54,7 +59,7 @@ const productFields = {
   isActive: z.boolean(),
 };
 
-// Create product
+// Create product.
 const createProductSchema = z.object({
   body: z.object({
     name: productFields.name,
@@ -69,6 +74,8 @@ const createProductSchema = z.object({
     sellingPrice: productFields.sellingPrice,
 
     gstRate: productFields.gstRate.optional(),
+    hsnCode: productFields.hsnCode.optional(),
+
     minimumStockLevel: productFields.minimumStockLevel.optional(),
   }),
 
@@ -76,7 +83,7 @@ const createProductSchema = z.object({
   query: z.object({}),
 });
 
-// Update product
+// Update product.
 const updateProductSchema = z.object({
   body: z
     .object({
@@ -92,6 +99,8 @@ const updateProductSchema = z.object({
       sellingPrice: productFields.sellingPrice.optional(),
 
       gstRate: productFields.gstRate.optional(),
+      hsnCode: productFields.hsnCode.optional(),
+
       minimumStockLevel: productFields.minimumStockLevel.optional(),
 
       isActive: productFields.isActive.optional(),
@@ -107,18 +116,16 @@ const updateProductSchema = z.object({
   query: z.object({}),
 });
 
-// Get one product
+// Get one product.
 const getProductSchema = z.object({
   body: z.object({}),
-
   params: z.object({
     id: objectIdSchema,
   }),
-
   query: z.object({}),
 });
 
-// List products
+// List products.
 const listProductsSchema = z.object({
   body: z.object({}),
   params: z.object({}),

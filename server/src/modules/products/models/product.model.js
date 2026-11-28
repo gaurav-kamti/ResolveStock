@@ -57,6 +57,13 @@ const productSchema = new mongoose.Schema(
       max: [100, "GST rate cannot exceed 100"],
     },
 
+    hsnCode: {
+      type: String,
+      trim: true,
+      default: "",
+      maxlength: [20, "HSN/SAC code cannot exceed 20 characters"],
+    },
+
     minimumStockLevel: {
       type: Number,
       default: 0,

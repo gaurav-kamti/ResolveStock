@@ -20,6 +20,7 @@ const stockMovementSchema = new mongoose.Schema(
         "purchase_return",
         "adjustment_in",
         "adjustment_out",
+        "sales_cancel",
       ],
     },
 
@@ -51,6 +52,7 @@ const stockMovementSchema = new mongoose.Schema(
         "sales_return",
         "purchase_return",
         "adjustment",
+        "sales_cancel",
       ],
     },
 

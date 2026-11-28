@@ -1,4 +1,5 @@
 const { z } = require("zod");
+const { isValidIndiaStateCode } = require("../../utils/indiaStates");
 
 // Validate MongoDB ObjectId
 const objectIdSchema = z
@@ -40,6 +41,19 @@ const partyFields = {
   city: z.string().trim().max(100, "City cannot exceed 100 characters"),
 
   state: z.string().trim().max(100, "State cannot exceed 100 characters"),
+
+  stateCode: z
+    .union([
+      z
+        .string()
+        .trim()
+        .regex(/^\d{2}$/),
+      z.literal(""),
+    ])
+    .refine(
+      (code) => code === "" || isValidIndiaStateCode(code),
+      "Invalid Indian GST state code",
+    ),
 
   pincode: z.union([
     z
@@ -86,6 +100,7 @@ const createPartySchema = z.object({
       address: partyFields.address.optional(),
       city: partyFields.city.optional(),
       state: partyFields.state.optional(),
+      stateCode: partyFields.stateCode.optional(),
       pincode: partyFields.pincode.optional(),
 
       openingBalance: partyFields.openingBalance.optional(),
@@ -115,6 +130,7 @@ const updatePartySchema = z.object({
       address: partyFields.address.optional(),
       city: partyFields.city.optional(),
       state: partyFields.state.optional(),
+      stateCode: partyFields.stateCode.optional(),
       pincode: partyFields.pincode.optional(),
 
       openingBalance: partyFields.openingBalance.optional(),

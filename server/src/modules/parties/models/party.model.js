@@ -63,6 +63,13 @@ const partySchema = new mongoose.Schema(
       maxlength: [100, "State cannot exceed 100 characters"],
     },
 
+    stateCode: {
+      type: String,
+      trim: true,
+      default: "",
+      match: [/^(?:\d{2})?$/, "State code must contain exactly 2 digits"],
+    },
+
     pincode: {
       type: String,
       trim: true,
