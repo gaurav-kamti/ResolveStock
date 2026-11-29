@@ -1,0 +1,235 @@
+[1mdiff --git a/server/src/app.js b/server/src/app.js[m
+[1mindex 74c6829..ed20f6b 100644[m
+[1m--- a/server/src/app.js[m
+[1m+++ b/server/src/app.js[m
+[36m@@ -15,6 +15,7 @@[m [mconst inventoryRoutes = require("./modules/inventory/inventory.routes");[m
+ const purchaseRoutes = require("./modules/purchases/purchase.routes");[m
+ const voucherRoutes = require("./modules/vouchers/voucher.routes");[m
+ const saleRoutes = require("./modules/sales/sale.routes");[m
+[32m+[m[32mconst salesReturnRoutes = require("./modules/salesReturns/salesReturn.routes");[m
+ const settingsRoutes = require("./modules/settings/settings.routes");[m
+ [m
+ const app = express();[m
+[36m@@ -64,6 +65,9 @@[m [mapp.use("/api/vouchers", voucherRoutes);[m
+ // Sales routes[m
+ app.use("/api/sales", saleRoutes);[m
+ [m
+[32m+[m[32m// Sales Returns routes[m
+[32m+[m[32mapp.use("/api/sales-returns", salesReturnRoutes);[m
+[32m+[m
+ // Business settings routes[m
+ app.use("/api/settings", settingsRoutes);[m
+ [m
+[1mdiff --git a/server/src/modules/inventory/inventory.service.js b/server/src/modules/inventory/inventory.service.js[m
+[1mindex f3dedd9..aa4e8ad 100644[m
+[1m--- a/server/src/modules/inventory/inventory.service.js[m
+[1m+++ b/server/src/modules/inventory/inventory.service.js[m
+[36m@@ -17,6 +17,7 @@[m [mconst movementDirections = {[m
+   sale: "out",[m
+   purchase_return: "out",[m
+   purchase_cancel: "out",[m
+[32m+[m[32m  sales_return_cancel: "out",[m
+   adjustment_out: "out",[m
+ };[m
+ [m
+[36m@@ -37,7 +38,9 @@[m [mconst performStockMovement = async ({[m
+     _id: productId,[m
+   };[m
+ [m
+[31m-  if (!["purchase_cancel", "sales_cancel"].includes(type)) {[m
+[32m+[m[32m  if ([m
+[32m+[m[32m    !["purchase_cancel", "sales_cancel", "sales_return_cancel"].includes(type)[m
+[32m+[m[32m  ) {[m
+     productFilter.isActive = true;[m
+   }[m
+ [m
+[1mdiff --git a/server/src/modules/inventory/models/stockMovement.model.js b/server/src/modules/inventory/models/stockMovement.model.js[m
+[1mindex 2305f1f..345781a 100644[m
+[1m--- a/server/src/modules/inventory/models/stockMovement.model.js[m
+[1m+++ b/server/src/modules/inventory/models/stockMovement.model.js[m
+[36m@@ -21,6 +21,7 @@[m [mconst stockMovementSchema = new mongoose.Schema([m
+         "adjustment_in",[m
+         "adjustment_out",[m
+         "sales_cancel",[m
+[32m+[m[32m        "sales_return_cancel",[m
+       ],[m
+     },[m
+ [m
+[36m@@ -53,6 +54,7 @@[m [mconst stockMovementSchema = new mongoose.Schema([m
+         "purchase_return",[m
+         "adjustment",[m
+         "sales_cancel",[m
+[32m+[m[32m        "sales_return_cancel",[m
+       ],[m
+     },[m
+ [m
+[1mdiff --git a/server/src/modules/sales/sale.service.js b/server/src/modules/sales/sale.service.js[m
+[1mindex ff4e8d7..ee9447a 100644[m
+[1m--- a/server/src/modules/sales/sale.service.js[m
+[1m+++ b/server/src/modules/sales/sale.service.js[m
+[36m@@ -4,6 +4,7 @@[m [mconst Party = require("../parties/models/party.model");[m
+ const Product = require("../products/models/product.model");[m
+ const Sale = require("./models/sale.model");[m
+ const SaleCounter = require("./models/saleCounter.model");[m
+[32m+[m[32mconst SalesReturn = require("../salesReturns/models/salesReturn.model");[m
+ const PartyLedger = require("../parties/models/partyLedger.model");[m
+ const { createStockMovement } = require("../inventory/inventory.service");[m
+ const StockMovement = require("../inventory/models/stockMovement.model");[m
+[36m@@ -488,6 +489,21 @@[m [mconst cancelSale = async ({ saleId, reason = "", cancelledBy }) => {[m
+         );[m
+       }[m
+ [m
+[32m+[m[32m      // 3. Prevent cancellation if this invoice has posted sales returns.[m
+[32m+[m[32m      const postedSalesReturn = await SalesReturn.findOne({[m
+[32m+[m[32m        sale: sale._id,[m
+[32m+[m[32m        status: "posted",[m
+[32m+[m[32m      })[m
+[32m+[m[32m        .session(session)[m
+[32m+[m[32m        .lean();[m
+[32m+[m
+[32m+[m[32m      if (postedSalesReturn) {[m
+[32m+[m[32m        throw new ApiError([m
+[32m+[m[32m          409,[m
+[32m+[m[32m          `This invoice has a posted Sales Return (${postedSalesReturn.returnNumber}). Cancel the Sales Return before cancelling the invoice.`,[m
+[32m+[m[32m        );[m
+[32m+[m[32m      }[m
+[32m+[m
+       // 3. Prevent cancellation if a posted receipt voucher[m
+       // has an allocation against this sales invoice.[m
+       const allocatedReceipt = await Voucher.findOne({[m
+[1mdiff --git a/server/src/modules/vouchers/voucher.service.js b/server/src/modules/vouchers/voucher.service.js[m
+[1mindex 674a0da..0d8af5d 100644[m
+[1m--- a/server/src/modules/vouchers/voucher.service.js[m
+[1m+++ b/server/src/modules/vouchers/voucher.service.js[m
+[36m@@ -11,6 +11,8 @@[m [mconst ApiError = require("../../utils/ApiError");[m
+ [m
+ const Sale = require("../sales/models/sale.model");[m
+ [m
+[32m+[m[32mconst SalesReturn = require("../salesReturns/models/salesReturn.model");[m
+[32m+[m
+ // Round currency values to two decimal places.[m
+ const roundMoney = (amount) => {[m
+   return Math.round((amount + Number.EPSILON) * 100) / 100;[m
+[36m@@ -119,17 +121,11 @@[m [mconst getOutstandingPurchaseBills = async (supplierId, session) => {[m
+   for (const purchase of purchases) {[m
+     const alreadyAllocated = allocatedAmounts.get(purchase._id.toString()) ?? 0;[m
+ [m
+[31m-    const outstandingAmount = roundMoney([m
+[31m-      purchase.grandTotal - alreadyAllocated,[m
+[32m+[m[32m    const outstandingAmount = Math.max([m
+[32m+[m[32m      0,[m
+[32m+[m[32m      roundMoney(purchase.grandTotal - alreadyAllocated),[m
+     );[m
+ [m
+[31m-    if (outstandingAmount < 0) {[m
+[31m-      throw new ApiError([m
+[31m-        409,[m
+[31m-        `Purchase ${purchase.purchaseNumber} has allocations exceeding its total amount.`,[m
+[31m-      );[m
+[31m-    }[m
+[31m-[m
+     if (outstandingAmount > 0) {[m
+       outstandingBills.push({[m
+         documentType: "purchase",[m
+[36m@@ -187,6 +183,7 @@[m [mconst getSalesAllocatedAmounts = async (customerId, session) => {[m
+ };[m
+ [m
+ // Get outstanding completed sales invoices, oldest first.[m
+[32m+[m[32m// Posted sales returns also reduce the invoice outstanding amount.[m
+ const getOutstandingSalesInvoices = async (customerId, session) => {[m
+   const sales = await Sale.find({[m
+     customer: customerId,[m
+[36m@@ -202,17 +199,50 @@[m [mconst getOutstandingSalesInvoices = async (customerId, session) => {[m
+ [m
+   const allocatedAmounts = await getSalesAllocatedAmounts(customerId, session);[m
+ [m
+[32m+[m[32m  // Get all posted sales returns belonging to these invoices.[m
+[32m+[m[32m  const saleIds = sales.map((sale) => sale._id);[m
+[32m+[m
+[32m+[m[32m  const postedReturns = saleIds.length[m
+[32m+[m[32m    ? await SalesReturn.find({[m
+[32m+[m[32m        sale: { $in: saleIds },[m
+[32m+[m[32m        status: "posted",[m
+[32m+[m[32m      })[m
+[32m+[m[32m        .select("sale receivableReduction")[m
+[32m+[m[32m        .session(session)[m
+[32m+[m[32m        .lean()[m
+[32m+[m[32m    : [];[m
+[32m+[m
+[32m+[m[32m  // Calculate returned amount per invoice.[m
+[32m+[m[32m  const returnedAmounts = new Map();[m
+[32m+[m
+[32m+[m[32m  for (const salesReturn of postedReturns) {[m
+[32m+[m[32m    const saleId = salesReturn.sale.toString();[m
+[32m+[m
+[32m+[m[32m    const currentAmount = returnedAmounts.get(saleId) || 0;[m
+[32m+[m
+[32m+[m[32m    returnedAmounts.set([m
+[32m+[m[32m      saleId,[m
+[32m+[m[32m      roundMoney(currentAmount + salesReturn.receivableReduction),[m
+[32m+[m[32m    );[m
+[32m+[m[32m  }[m
+[32m+[m
+   const outstandingInvoices = [];[m
+ [m
+   for (const sale of sales) {[m
+[31m-    const alreadyAllocated = allocatedAmounts.get(sale._id.toString()) ?? 0;[m
+[32m+[m[32m    const saleId = sale._id.toString();[m
+[32m+[m
+[32m+[m[32m    const alreadyAllocated = allocatedAmounts.get(saleId) ?? 0;[m
+[32m+[m
+[32m+[m[32m    const alreadyReturned = returnedAmounts.get(saleId) ?? 0;[m
+ [m
+[31m-    const outstandingAmount = roundMoney(sale.grandTotal - alreadyAllocated);[m
+[32m+[m[32m    const outstandingAmount = roundMoney([m
+[32m+[m[32m      sale.grandTotal - alreadyAllocated - alreadyReturned,[m
+[32m+[m[32m    );[m
+ [m
+     if (outstandingAmount < 0) {[m
+       throw new ApiError([m
+         409,[m
+[31m-        `Sales invoice ${sale.invoiceNumber} has allocations exceeding its total amount.`,[m
+[32m+[m[32m        `Sales invoice ${sale.invoiceNumber} has receipts and returns exceeding its total amount.`,[m
+       );[m
+     }[m
+ [m
+[36m@@ -224,6 +254,7 @@[m [mconst getOutstandingSalesInvoices = async (customerId, session) => {[m
+         documentDate: sale.invoiceDate,[m
+         documentTotal: sale.grandTotal,[m
+         alreadyAllocated,[m
+[32m+[m[32m        alreadyReturned,[m
+         outstandingAmount,[m
+       });[m
+     }[m
+[36m@@ -1135,6 +1166,31 @@[m [mconst cancelReceiptVoucher = async ({ voucherId, reason, cancelledBy }) => {[m
+         throw new ApiError(409, "Only posted vouchers can be cancelled.");[m
+       }[m
+ [m
+[32m+[m[32m      // Prevent cancellation if any allocated sales invoice has a posted sales return.[m
+[32m+[m[32m      const allocatedSalesInvoiceIds = [[m
+[32m+[m[32m        ...new Set([m
+[32m+[m[32m          voucher.allocations[m
+[32m+[m[32m            .filter((item) => item.documentType === "sales")[m
+[32m+[m[32m            .map((item) => item.documentId.toString()),[m
+[32m+[m[32m        ),[m
+[32m+[m[32m      ];[m
+[32m+[m
+[32m+[m[32m      if (allocatedSalesInvoiceIds.length > 0) {[m
+[32m+[m[32m        const postedSalesReturn = await SalesReturn.findOne({[m
+[32m+[m[32m          sale: { $in: allocatedSalesInvoiceIds },[m
+[32m+[m[32m          status: "posted",[m
+[32m+[m[32m        })[m
+[32m+[m[32m          .session(session)[m
+[32m+[m[32m          .lean();[m
+[32m+[m
+[32m+[m[32m        if (postedSalesReturn) {[m
+[32m+[m[32m          throw new ApiError([m
+[32m+[m[32m            409,[m
+[32m+[m[32m            `Receipt Voucher cannot be cancelled because invoice ${postedSalesReturn.invoiceNumber} has a posted Sales Return (${postedSalesReturn.returnNumber}). Cancel the Sales Return first.`,[m
+[32m+[m[32m          );[m
+[32m+[m[32m        }[m
+[32m+[m[32m      }[m
+[32m+[m
+       // Calculate the total amount allocated against sales invoices.[m
+       const totalAllocated = roundMoney([m
+         voucher.allocations.reduce([m

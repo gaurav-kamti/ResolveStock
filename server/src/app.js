@@ -15,6 +15,7 @@ const inventoryRoutes = require("./modules/inventory/inventory.routes");
 const purchaseRoutes = require("./modules/purchases/purchase.routes");
 const voucherRoutes = require("./modules/vouchers/voucher.routes");
 const saleRoutes = require("./modules/sales/sale.routes");
+const salesReturnRoutes = require("./modules/salesReturns/salesReturn.routes");
 const settingsRoutes = require("./modules/settings/settings.routes");
 
 const app = express();
@@ -63,6 +64,9 @@ app.use("/api/vouchers", voucherRoutes);
 
 // Sales routes
 app.use("/api/sales", saleRoutes);
+
+// Sales Returns routes
+app.use("/api/sales-returns", salesReturnRoutes);
 
 // Business settings routes
 app.use("/api/settings", settingsRoutes);

@@ -11,6 +11,8 @@ const ApiError = require("../../utils/ApiError");
 
 const Sale = require("../sales/models/sale.model");
 
+const SalesReturn = require("../salesReturns/models/salesReturn.model");
+
 // Round currency values to two decimal places.
 const roundMoney = (amount) => {
   return Math.round((amount + Number.EPSILON) * 100) / 100;
@@ -187,6 +189,7 @@ const getSalesAllocatedAmounts = async (customerId, session) => {
 };
 
 // Get outstanding completed sales invoices, oldest first.
+// Posted sales returns also reduce the invoice outstanding amount.
 const getOutstandingSalesInvoices = async (customerId, session) => {
   const sales = await Sale.find({
     customer: customerId,
@@ -202,17 +205,50 @@ const getOutstandingSalesInvoices = async (customerId, session) => {
 
   const allocatedAmounts = await getSalesAllocatedAmounts(customerId, session);
 
+  // Get all posted sales returns belonging to these invoices.
+  const saleIds = sales.map((sale) => sale._id);
+
+  const postedReturns = saleIds.length
+    ? await SalesReturn.find({
+        sale: { $in: saleIds },
+        status: "posted",
+      })
+        .select("sale receivableReduction")
+        .session(session)
+        .lean()
+    : [];
+
+  // Calculate returned amount per invoice.
+  const returnedAmounts = new Map();
+
+  for (const salesReturn of postedReturns) {
+    const saleId = salesReturn.sale.toString();
+
+    const currentAmount = returnedAmounts.get(saleId) || 0;
+
+    returnedAmounts.set(
+      saleId,
+      roundMoney(currentAmount + salesReturn.receivableReduction),
+    );
+  }
+
   const outstandingInvoices = [];
 
   for (const sale of sales) {
-    const alreadyAllocated = allocatedAmounts.get(sale._id.toString()) ?? 0;
+    const saleId = sale._id.toString();
 
-    const outstandingAmount = roundMoney(sale.grandTotal - alreadyAllocated);
+    const alreadyAllocated = allocatedAmounts.get(saleId) ?? 0;
+
+    const alreadyReturned = returnedAmounts.get(saleId) ?? 0;
+
+    const outstandingAmount = roundMoney(
+      sale.grandTotal - alreadyAllocated - alreadyReturned,
+    );
 
     if (outstandingAmount < 0) {
       throw new ApiError(
         409,
-        `Sales invoice ${sale.invoiceNumber} has allocations exceeding its total amount.`,
+        `Sales invoice ${sale.invoiceNumber} has allocations and returns exceeding its total amount.`,
       );
     }
 
@@ -224,6 +260,7 @@ const getOutstandingSalesInvoices = async (customerId, session) => {
         documentDate: sale.invoiceDate,
         documentTotal: sale.grandTotal,
         alreadyAllocated,
+        alreadyReturned,
         outstandingAmount,
       });
     }
@@ -1133,6 +1170,31 @@ const cancelReceiptVoucher = async ({ voucherId, reason, cancelledBy }) => {
 
       if (voucher.status !== "posted") {
         throw new ApiError(409, "Only posted vouchers can be cancelled.");
+      }
+
+      // Prevent cancellation if any allocated sales invoice has a posted sales return.
+      const allocatedSalesInvoiceIds = [
+        ...new Set(
+          voucher.allocations
+            .filter((item) => item.documentType === "sales")
+            .map((item) => item.documentId.toString()),
+        ),
+      ];
+
+      if (allocatedSalesInvoiceIds.length > 0) {
+        const postedSalesReturn = await SalesReturn.findOne({
+          sale: { $in: allocatedSalesInvoiceIds },
+          status: "posted",
+        })
+          .session(session)
+          .lean();
+
+        if (postedSalesReturn) {
+          throw new ApiError(
+            409,
+            `Receipt Voucher cannot be cancelled because invoice ${postedSalesReturn.invoiceNumber} has a posted Sales Return (${postedSalesReturn.returnNumber}). Cancel the Sales Return first.`,
+          );
+        }
       }
 
       // Calculate the total amount allocated against sales invoices.

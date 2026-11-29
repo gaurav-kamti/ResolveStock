@@ -4,6 +4,7 @@ const Party = require("../parties/models/party.model");
 const Product = require("../products/models/product.model");
 const Sale = require("./models/sale.model");
 const SaleCounter = require("./models/saleCounter.model");
+const SalesReturn = require("../salesReturns/models/salesReturn.model");
 const PartyLedger = require("../parties/models/partyLedger.model");
 const { createStockMovement } = require("../inventory/inventory.service");
 const StockMovement = require("../inventory/models/stockMovement.model");
@@ -485,6 +486,21 @@ const cancelSale = async ({ saleId, reason = "", cancelledBy }) => {
         throw new ApiError(
           400,
           `Only completed invoices can be cancelled. Current status: ${sale.status}.`,
+        );
+      }
+
+      // 3. Prevent cancellation if this invoice has posted sales returns.
+      const postedSalesReturn = await SalesReturn.findOne({
+        sale: sale._id,
+        status: "posted",
+      })
+        .session(session)
+        .lean();
+
+      if (postedSalesReturn) {
+        throw new ApiError(
+          409,
+          `This invoice has a posted Sales Return (${postedSalesReturn.returnNumber}). Cancel the Sales Return before cancelling the invoice.`,
         );
       }
 

@@ -17,6 +17,7 @@ const movementDirections = {
   sale: "out",
   purchase_return: "out",
   purchase_cancel: "out",
+  sales_return_cancel: "out",
   adjustment_out: "out",
 };
 
@@ -37,7 +38,9 @@ const performStockMovement = async ({
     _id: productId,
   };
 
-  if (!["purchase_cancel", "sales_cancel"].includes(type)) {
+  if (
+    !["purchase_cancel", "sales_cancel", "sales_return_cancel"].includes(type)
+  ) {
     productFilter.isActive = true;
   }
 
