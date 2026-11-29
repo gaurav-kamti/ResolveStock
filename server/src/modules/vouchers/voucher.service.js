@@ -9,6 +9,8 @@ const VoucherCounter = require("./models/voucherCounter.model");
 
 const ApiError = require("../../utils/ApiError");
 
+const Sale = require("../sales/models/sale.model");
+
 // Round currency values to two decimal places.
 const roundMoney = (amount) => {
   return Math.round((amount + Number.EPSILON) * 100) / 100;
@@ -142,6 +144,92 @@ const getOutstandingPurchaseBills = async (supplierId, session) => {
   }
 
   return outstandingBills;
+};
+
+// Get the total amount already allocated to each sales invoice.
+const getSalesAllocatedAmounts = async (customerId, session) => {
+  const allocations = await Voucher.aggregate([
+    {
+      $match: {
+        voucherType: "receipt",
+        party: new mongoose.Types.ObjectId(customerId),
+        status: "posted",
+      },
+    },
+    {
+      $unwind: "$allocations",
+    },
+    {
+      $match: {
+        "allocations.documentType": "sales",
+      },
+    },
+    {
+      $group: {
+        _id: "$allocations.documentId",
+        allocatedAmount: {
+          $sum: "$allocations.allocatedAmount",
+        },
+      },
+    },
+  ]).session(session);
+
+  const allocatedAmounts = new Map();
+
+  for (const allocation of allocations) {
+    allocatedAmounts.set(
+      allocation._id.toString(),
+      roundMoney(allocation.allocatedAmount),
+    );
+  }
+
+  return allocatedAmounts;
+};
+
+// Get outstanding completed sales invoices, oldest first.
+const getOutstandingSalesInvoices = async (customerId, session) => {
+  const sales = await Sale.find({
+    customer: customerId,
+    status: "completed",
+  })
+    .sort({
+      invoiceDate: 1,
+      createdAt: 1,
+      _id: 1,
+    })
+    .session(session)
+    .lean();
+
+  const allocatedAmounts = await getSalesAllocatedAmounts(customerId, session);
+
+  const outstandingInvoices = [];
+
+  for (const sale of sales) {
+    const alreadyAllocated = allocatedAmounts.get(sale._id.toString()) ?? 0;
+
+    const outstandingAmount = roundMoney(sale.grandTotal - alreadyAllocated);
+
+    if (outstandingAmount < 0) {
+      throw new ApiError(
+        409,
+        `Sales invoice ${sale.invoiceNumber} has allocations exceeding its total amount.`,
+      );
+    }
+
+    if (outstandingAmount > 0) {
+      outstandingInvoices.push({
+        documentType: "sales",
+        documentId: sale._id,
+        documentNumber: sale.invoiceNumber,
+        documentDate: sale.invoiceDate,
+        documentTotal: sale.grandTotal,
+        alreadyAllocated,
+        outstandingAmount,
+      });
+    }
+  }
+
+  return outstandingInvoices;
 };
 
 // Create a Payment Voucher.
@@ -459,6 +547,324 @@ const createPaymentVoucher = async ({
   }
 };
 
+// Create a Receipt Voucher.
+const createReceiptVoucher = async ({
+  partyId,
+  voucherDate,
+  amount,
+  paymentMethod,
+  allocationMode,
+  allocations = [],
+  referenceNumber,
+  bankName,
+  chequeNumber,
+  chequeDate,
+  notes,
+  createdBy,
+}) => {
+  const session = await mongoose.startSession();
+
+  let createdVoucher;
+
+  try {
+    await session.withTransaction(async () => {
+      // Basic input checks.
+      const receiptAmount = roundMoney(Number(amount));
+
+      if (!Number.isFinite(receiptAmount) || receiptAmount <= 0) {
+        throw new ApiError(400, "Receipt amount must be greater than zero.");
+      }
+
+      if (!["against_bill", "on_account", "advance"].includes(allocationMode)) {
+        throw new ApiError(400, "Invalid receipt allocation mode.");
+      }
+
+      // Verify customer.
+      const customer = await getEligibleParty(partyId, "receipt", session);
+
+      // Get all currently outstanding sales invoices.
+      const outstandingInvoices = await getOutstandingSalesInvoices(
+        customer._id,
+        session,
+      );
+
+      const outstandingMap = new Map(
+        outstandingInvoices.map((invoice) => [
+          invoice.documentId.toString(),
+          invoice,
+        ]),
+      );
+
+      let voucherAllocations = [];
+      let unallocatedAmount = 0;
+
+      // MODE 1: Against Bill.
+      if (allocationMode === "against_bill") {
+        if (!Array.isArray(allocations) || allocations.length === 0) {
+          throw new ApiError(
+            400,
+            "At least one sales invoice allocation is required.",
+          );
+        }
+
+        const seenDocuments = new Set();
+        let allocationTotal = 0;
+
+        for (const item of allocations) {
+          if (item.documentType !== "sales") {
+            throw new ApiError(
+              400,
+              "Receipt Vouchers can only be allocated to sales invoices.",
+            );
+          }
+
+          const documentId = item.documentId?.toString();
+
+          if (!documentId || seenDocuments.has(documentId)) {
+            throw new ApiError(
+              400,
+              "Invalid or duplicate sales invoice allocation.",
+            );
+          }
+
+          seenDocuments.add(documentId);
+
+          const invoice = outstandingMap.get(documentId);
+
+          if (!invoice) {
+            throw new ApiError(
+              400,
+              "One or more sales invoices do not belong to this customer, are not completed, or have no outstanding balance.",
+            );
+          }
+
+          const allocatedAmount = roundMoney(Number(item.allocatedAmount));
+
+          if (!Number.isFinite(allocatedAmount) || allocatedAmount <= 0) {
+            throw new ApiError(
+              400,
+              "Each invoice allocation must be greater than zero.",
+            );
+          }
+
+          if (allocatedAmount > invoice.outstandingAmount) {
+            throw new ApiError(
+              400,
+              `Allocation exceeds the outstanding amount of ${invoice.documentNumber}. Outstanding: ${invoice.outstandingAmount}.`,
+            );
+          }
+
+          allocationTotal = roundMoney(allocationTotal + allocatedAmount);
+
+          voucherAllocations.push({
+            documentType: "sales",
+            documentId: invoice.documentId,
+            documentNumber: invoice.documentNumber,
+            documentDate: invoice.documentDate,
+            documentTotal: invoice.documentTotal,
+            allocatedAmount,
+          });
+        }
+
+        if (allocationTotal !== receiptAmount) {
+          throw new ApiError(
+            400,
+            "Total invoice allocations must equal the receipt amount.",
+          );
+        }
+
+        unallocatedAmount = 0;
+      }
+
+      // MODE 2: On Account.
+      // Automatically allocate against oldest outstanding invoices first.
+      else if (allocationMode === "on_account") {
+        let remainingAmount = receiptAmount;
+
+        for (const invoice of outstandingInvoices) {
+          if (remainingAmount <= 0) {
+            break;
+          }
+
+          const allocatedAmount = roundMoney(
+            Math.min(remainingAmount, invoice.outstandingAmount),
+          );
+
+          if (allocatedAmount <= 0) {
+            continue;
+          }
+
+          voucherAllocations.push({
+            documentType: "sales",
+            documentId: invoice.documentId,
+            documentNumber: invoice.documentNumber,
+            documentDate: invoice.documentDate,
+            documentTotal: invoice.documentTotal,
+            allocatedAmount,
+          });
+
+          remainingAmount = roundMoney(remainingAmount - allocatedAmount);
+        }
+
+        // Any excess receipt becomes customer advance.
+        unallocatedAmount = remainingAmount;
+      }
+
+      // MODE 3: Advance.
+      // Keep the entire receipt unallocated.
+      else if (allocationMode === "advance") {
+        voucherAllocations = [];
+        unallocatedAmount = receiptAmount;
+      }
+
+      const totalAllocated = roundMoney(
+        voucherAllocations.reduce(
+          (total, item) => total + item.allocatedAmount,
+          0,
+        ),
+      );
+
+      // Ensure the customer's receivable balance can cover
+      // the amount being applied against sales invoices.
+      if (totalAllocated > 0) {
+        const updatedCustomer = await Party.findOneAndUpdate(
+          {
+            _id: customer._id,
+            receivableBalance: { $gte: totalAllocated },
+          },
+          {
+            $inc: {
+              receivableBalance: -totalAllocated,
+              payableBalance: unallocatedAmount,
+            },
+          },
+          {
+            session,
+            returnDocument: "after",
+          },
+        );
+
+        if (!updatedCustomer) {
+          throw new ApiError(
+            409,
+            "Customer receivable balance is insufficient or has changed. Refresh the customer balance and try again.",
+          );
+        }
+      } else if (unallocatedAmount > 0) {
+        await Party.updateOne(
+          { _id: customer._id },
+          {
+            $inc: {
+              payableBalance: unallocatedAmount,
+            },
+          },
+          { session },
+        );
+      }
+
+      // Generate voucher number.
+      const voucherNumber = await generateVoucherNumber("receipt", session);
+
+      const transactionDate = voucherDate ? new Date(voucherDate) : new Date();
+
+      // Create allocation history for initial invoice allocations.
+      const allocationHistory = voucherAllocations.map((item) => ({
+        action: "allocated",
+        documentType: item.documentType,
+        documentId: item.documentId,
+        documentNumber: item.documentNumber,
+        amount: item.allocatedAmount,
+        performedBy: createdBy,
+        performedAt: new Date(),
+        note: "Initial receipt allocation",
+      }));
+
+      // Save the voucher.
+      const [voucher] = await Voucher.create(
+        [
+          {
+            voucherNumber,
+            voucherType: "receipt",
+
+            party: customer._id,
+            partyName: customer.name,
+            partyPhone: customer.phone || "",
+            partyGSTIN: customer.gstin || "",
+            partyAddress: customer.address || "",
+
+            voucherDate: transactionDate,
+            amount: receiptAmount,
+            paymentMethod,
+            allocationMode,
+
+            allocations: voucherAllocations,
+            unallocatedAmount,
+            allocationHistory,
+
+            referenceNumber,
+            bankName,
+            chequeNumber,
+            chequeDate,
+            notes,
+
+            status: "posted",
+            createdBy,
+          },
+        ],
+        { session },
+      );
+
+      // Record the receivable reduction in the Party Ledger.
+      if (totalAllocated > 0) {
+        await PartyLedger.create(
+          [
+            {
+              party: customer._id,
+              transactionType: "receipt",
+              balanceType: "receivable",
+              direction: "decrease",
+              amount: totalAllocated,
+              referenceType: "receipt_voucher",
+              referenceId: voucher._id,
+              note: `Receipt Voucher ${voucherNumber} allocated against sales invoices.`,
+              transactionDate,
+              performedBy: createdBy,
+            },
+          ],
+          { session },
+        );
+      }
+
+      // Record excess receipt as customer advance.
+      if (unallocatedAmount > 0) {
+        await PartyLedger.create(
+          [
+            {
+              party: customer._id,
+              transactionType: "receipt",
+              balanceType: "payable",
+              direction: "increase",
+              amount: unallocatedAmount,
+              referenceType: "receipt_voucher",
+              referenceId: voucher._id,
+              note: `Customer advance recorded through Receipt Voucher ${voucherNumber}.`,
+              transactionDate,
+              performedBy: createdBy,
+            },
+          ],
+          { session },
+        );
+      }
+
+      createdVoucher = voucher;
+    });
+
+    return createdVoucher;
+  } finally {
+    await session.endSession();
+  }
+};
+
 // Get vouchers with pagination, filters and search.
 const getVouchers = async ({
   page = 1,
@@ -696,13 +1102,146 @@ const cancelPaymentVoucher = async ({ voucherId, reason, cancelledBy }) => {
   }
 };
 
+// Cancel a posted Receipt Voucher.
+// Reverses customer balances and records ledger entries.
+const cancelReceiptVoucher = async ({ voucherId, reason, cancelledBy }) => {
+  const session = await mongoose.startSession();
+
+  let cancelledVoucher;
+
+  try {
+    await session.withTransaction(async () => {
+      // Find the voucher.
+      const voucher = await Voucher.findById(voucherId).session(session);
+
+      if (!voucher) {
+        throw new ApiError(404, "Voucher not found.");
+      }
+
+      // This service supports receipt cancellation only.
+      if (voucher.voucherType !== "receipt") {
+        throw new ApiError(
+          400,
+          "Only Receipt Vouchers can be cancelled through this operation.",
+        );
+      }
+
+      // Prevent duplicate cancellation.
+      if (voucher.status === "cancelled") {
+        throw new ApiError(409, "Voucher is already cancelled.");
+      }
+
+      if (voucher.status !== "posted") {
+        throw new ApiError(409, "Only posted vouchers can be cancelled.");
+      }
+
+      // Calculate the total amount allocated against sales invoices.
+      const totalAllocated = roundMoney(
+        voucher.allocations.reduce(
+          (total, item) => total + item.allocatedAmount,
+          0,
+        ),
+      );
+
+      const advanceAmount = roundMoney(voucher.unallocatedAmount);
+
+      // Restore receivable balance and reverse customer advance.
+      const updatedCustomer = await Party.findOneAndUpdate(
+        {
+          _id: voucher.party,
+          payableBalance: { $gte: advanceAmount },
+        },
+        {
+          $inc: {
+            receivableBalance: totalAllocated,
+            payableBalance: -advanceAmount,
+          },
+        },
+        {
+          session,
+          returnDocument: "after",
+        },
+      );
+
+      if (!updatedCustomer) {
+        throw new ApiError(
+          409,
+          "Customer advance balance is insufficient or the customer no longer exists. Cancellation could not be completed.",
+        );
+      }
+
+      const cancellationDate = new Date();
+
+      // Reverse the receivable reduction from the original receipt.
+      if (totalAllocated > 0) {
+        await PartyLedger.create(
+          [
+            {
+              party: voucher.party,
+              transactionType: "receipt",
+              balanceType: "receivable",
+              direction: "increase",
+              amount: totalAllocated,
+              referenceType: "receipt_voucher",
+              referenceId: voucher._id,
+              note: `Reversal of Receipt Voucher ${voucher.voucherNumber}. Reason: ${reason}`,
+              transactionDate: cancellationDate,
+              performedBy: cancelledBy,
+            },
+          ],
+          { session },
+        );
+      }
+
+      // Reverse the customer advance.
+      if (advanceAmount > 0) {
+        await PartyLedger.create(
+          [
+            {
+              party: voucher.party,
+              transactionType: "receipt",
+              balanceType: "payable",
+              direction: "decrease",
+              amount: advanceAmount,
+              referenceType: "receipt_voucher",
+              referenceId: voucher._id,
+              note: `Reversal of customer advance from Receipt Voucher ${voucher.voucherNumber}. Reason: ${reason}`,
+              transactionDate: cancellationDate,
+              performedBy: cancelledBy,
+            },
+          ],
+          { session },
+        );
+      }
+
+      // Mark the original voucher as cancelled.
+      voucher.status = "cancelled";
+      voucher.cancelledAt = cancellationDate;
+      voucher.cancellationReason = reason;
+      voucher.cancelledBy = cancelledBy;
+
+      await voucher.save({ session });
+
+      cancelledVoucher = voucher;
+    });
+
+    return cancelledVoucher;
+  } finally {
+    await session.endSession();
+  }
+};
+
 module.exports = {
   generateVoucherNumber,
   getEligibleParty,
   getPurchaseAllocatedAmounts,
   getOutstandingPurchaseBills,
+  getSalesAllocatedAmounts,
+  getOutstandingSalesInvoices,
   createPaymentVoucher,
+  createReceiptVoucher,
   getVouchers,
   getVoucherById,
   cancelPaymentVoucher,
+  cancelReceiptVoucher,
 };

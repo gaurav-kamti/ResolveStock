@@ -1,15 +1,17 @@
-
 const {
   createPaymentVoucher,
+  createReceiptVoucher,
   getVouchers,
   getVoucherById,
   cancelPaymentVoucher,
+  cancelReceiptVoucher,
 } = require("./voucher.service");
 
-// Create a supplier payment voucher.
-const createPaymentVoucherController = async (req, res, next) => {
+// Create a Payment or Receipt Voucher.
+const createVoucherController = async (req, res, next) => {
   try {
     const {
+      voucherType,
       party,
       voucherDate,
       amount,
@@ -23,7 +25,7 @@ const createPaymentVoucherController = async (req, res, next) => {
       notes,
     } = req.validated.body;
 
-    const voucher = await createPaymentVoucher({
+    const voucherData = {
       partyId: party,
       voucherDate,
       amount,
@@ -36,11 +38,19 @@ const createPaymentVoucherController = async (req, res, next) => {
       chequeDate,
       notes,
       createdBy: req.user.id,
-    });
+    };
+
+    const voucher =
+      voucherType === "payment"
+        ? await createPaymentVoucher(voucherData)
+        : await createReceiptVoucher(voucherData);
 
     return res.status(201).json({
       success: true,
-      message: "Payment voucher created successfully.",
+      message:
+        voucherType === "payment"
+          ? "Payment voucher created successfully."
+          : "Receipt voucher created successfully.",
       data: { voucher },
     });
   } catch (error) {
@@ -79,22 +89,32 @@ const getVoucherByIdController = async (req, res, next) => {
   }
 };
 
-// Cancel a posted Payment Voucher.
-const cancelPaymentVoucherController = async (req, res, next) => {
+// Cancel a Payment or Receipt Voucher.
+const cancelVoucherController = async (req, res, next) => {
   try {
     const { voucherId } = req.validated.params;
     const { reason } = req.validated.body;
 
-    const voucher = await cancelPaymentVoucher({
+    const voucher = await getVoucherById(voucherId);
+
+    const cancellationData = {
       voucherId,
       reason,
       cancelledBy: req.user.id,
-    });
+    };
+
+    const cancelledVoucher =
+      voucher.voucherType === "payment"
+        ? await cancelPaymentVoucher(cancellationData)
+        : await cancelReceiptVoucher(cancellationData);
 
     return res.status(200).json({
       success: true,
-      message: "Payment voucher cancelled successfully.",
-      data: { voucher },
+      message:
+        voucher.voucherType === "payment"
+          ? "Payment voucher cancelled successfully."
+          : "Receipt voucher cancelled successfully.",
+      data: { voucher: cancelledVoucher },
     });
   } catch (error) {
     return next(error);
@@ -102,8 +122,8 @@ const cancelPaymentVoucherController = async (req, res, next) => {
 };
 
 module.exports = {
-  createPaymentVoucherController,
+  createVoucherController,
   getVouchersController,
   getVoucherByIdController,
-  cancelPaymentVoucherController,
+  cancelVoucherController,
 };

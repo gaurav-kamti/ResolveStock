@@ -11,10 +11,10 @@ const {
 } = require("./voucher.validation");
 
 const {
-  createPaymentVoucherController,
+  createVoucherController,
   getVouchersController,
   getVoucherByIdController,
-  cancelPaymentVoucherController,
+  cancelVoucherController,
 } = require("./voucher.controller");
 
 const router = express.Router();
@@ -32,14 +32,14 @@ router.get(
   getVoucherByIdController,
 );
 
-// Create a payment voucher.
-router.post("/", validate(createVoucherSchema), createPaymentVoucherController);
+// Create a Payment or Receipt Voucher.
+router.post("/", validate(createVoucherSchema), createVoucherController);
 
-// Cancel a posted payment voucher.
+// Cancel a Payment or Receipt Voucher.
 router.patch(
   "/:voucherId/cancel",
   validate(cancelVoucherSchema),
-  cancelPaymentVoucherController,
+  cancelVoucherController,
 );
 
 module.exports = router;

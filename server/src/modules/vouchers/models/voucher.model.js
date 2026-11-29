@@ -274,6 +274,7 @@ const voucherSchema = new mongoose.Schema(
 );
 
 // Validate allocation totals and prevent duplicate bill allocations.
+
 voucherSchema.pre("validate", function () {
   const allocatedAmount = this.allocations.reduce(
     (total, allocation) => total + allocation.allocatedAmount,
@@ -291,20 +292,65 @@ voucherSchema.pre("validate", function () {
     );
   }
 
-  if (this.allocationMode === "against_bill" && this.allocations.length === 0) {
-    this.invalidate(
-      "allocations",
-      "Against Bill vouchers must contain at least one bill allocation",
-    );
+  // Against Bill must contain allocations and cannot have an advance amount.
+  if (this.allocationMode === "against_bill") {
+    if (this.allocations.length === 0) {
+      this.invalidate(
+        "allocations",
+        "Against Bill vouchers must contain at least one bill allocation",
+      );
+    }
+
+    if (this.unallocatedAmount > 0) {
+      this.invalidate(
+        "unallocatedAmount",
+        "Against Bill vouchers cannot have an unallocated amount",
+      );
+    }
   }
 
-  if (this.allocationMode === "against_bill" && this.unallocatedAmount > 0) {
-    this.invalidate(
-      "unallocatedAmount",
-      "Against Bill vouchers cannot have an unallocated amount",
-    );
+  // Advance must remain completely unallocated.
+  if (this.allocationMode === "advance") {
+    if (this.allocations.length > 0) {
+      this.invalidate(
+        "allocations",
+        "Advance vouchers cannot contain bill allocations",
+      );
+    }
+
+    if (Math.round(this.unallocatedAmount * 100) !== voucherTotal) {
+      this.invalidate(
+        "unallocatedAmount",
+        "Advance vouchers must keep the entire amount unallocated",
+      );
+    }
   }
 
+  // Payment vouchers can only allocate against purchase documents.
+  if (this.voucherType === "payment") {
+    this.allocations.forEach((allocation, index) => {
+      if (allocation.documentType !== "purchase") {
+        this.invalidate(
+          `allocations.${index}.documentType`,
+          "Payment vouchers can only allocate against purchase bills",
+        );
+      }
+    });
+  }
+
+  // Receipt vouchers can only allocate against sales documents.
+  if (this.voucherType === "receipt") {
+    this.allocations.forEach((allocation, index) => {
+      if (allocation.documentType !== "sales") {
+        this.invalidate(
+          `allocations.${index}.documentType`,
+          "Receipt vouchers can only allocate against sales invoices",
+        );
+      }
+    });
+  }
+
+  // Prevent duplicate document allocations.
   const documentIds = this.allocations.map(
     (allocation) => `${allocation.documentType}:${allocation.documentId}`,
   );

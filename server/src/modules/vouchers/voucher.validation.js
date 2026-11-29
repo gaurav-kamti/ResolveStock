@@ -209,14 +209,14 @@ const getVouchersSchema = z.object({
 });
 
 // Validate voucher cancellation.
+
 const cancelVoucherSchema = z.object({
   body: z.object({
     reason: z
       .string()
       .trim()
-      .max(500, "Cancellation reason cannot exceed 500 characters")
-      .optional()
-      .default(""),
+      .min(1, "Cancellation reason is required")
+      .max(500, "Cancellation reason cannot exceed 500 characters"),
   }),
 
   params: z.object({
