@@ -28,7 +28,7 @@ router.use(protect);
 router.get("/", validate(getPurchasesSchema), getPurchasesController);
 
 // Receive a draft purchase.
-router.post(
+router.patch(
   "/:purchaseId/receive",
   validate(receivePurchaseSchema),
   receivePurchaseController,

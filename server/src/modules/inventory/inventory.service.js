@@ -10,6 +10,7 @@ const ApiError = require("../../utils/ApiError");
 const movementDirections = {
   opening: "in",
   purchase: "in",
+  purchase_return_cancel: "in",
   sales_return: "in",
   sales_cancel: "in",
   adjustment_in: "in",
@@ -39,7 +40,13 @@ const performStockMovement = async ({
   };
 
   if (
-    !["purchase_cancel", "sales_cancel", "sales_return_cancel"].includes(type)
+    ![
+      "purchase_cancel",
+      "sales_cancel",
+      "sales_return_cancel",
+      "purchase_return",
+      "purchase_return_cancel",
+    ].includes(type)
   ) {
     productFilter.isActive = true;
   }

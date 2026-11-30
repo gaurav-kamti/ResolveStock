@@ -13,6 +13,7 @@ const partyRoutes = require("./modules/parties/party.routes");
 const productRoutes = require("./modules/products/product.routes");
 const inventoryRoutes = require("./modules/inventory/inventory.routes");
 const purchaseRoutes = require("./modules/purchases/purchase.routes");
+const purchaseReturnRoutes = require("./modules/purchaseReturns/purchaseReturn.routes");
 const voucherRoutes = require("./modules/vouchers/voucher.routes");
 const saleRoutes = require("./modules/sales/sale.routes");
 const salesReturnRoutes = require("./modules/salesReturns/salesReturn.routes");
@@ -58,6 +59,9 @@ app.use("/api/inventory", inventoryRoutes);
 
 // Purchase routes
 app.use("/api/purchases", purchaseRoutes);
+
+//Purchase Return Routes
+app.use("/api/purchase-returns", purchaseReturnRoutes);
 
 // Voucher routes*
 app.use("/api/vouchers", voucherRoutes);

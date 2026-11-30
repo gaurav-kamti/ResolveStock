@@ -3,7 +3,7 @@ const mongoose = require("mongoose");
 const Party = require("../parties/models/party.model");
 const PartyLedger = require("../parties/models/partyLedger.model");
 const Purchase = require("../purchases/models/purchase.model");
-
+const PurchaseReturn = require("../purchaseReturns/models/purchaseReturn.model");
 const Voucher = require("./models/voucher.model");
 const VoucherCounter = require("./models/voucherCounter.model");
 
@@ -116,19 +116,49 @@ const getOutstandingPurchaseBills = async (supplierId, session) => {
     session,
   );
 
+  // Get posted Purchase Returns for these purchases.
+  const purchaseIds = purchases.map((purchase) => purchase._id);
+
+  const postedReturns = purchaseIds.length
+    ? await PurchaseReturn.find({
+        purchase: { $in: purchaseIds },
+        status: "posted",
+      })
+        .select("purchase payableReduction")
+        .session(session)
+        .lean()
+    : [];
+
+  // Calculate payable reductions per purchase.
+  const returnedAmounts = new Map();
+
+  for (const purchaseReturn of postedReturns) {
+    const purchaseId = purchaseReturn.purchase.toString();
+
+    const currentAmount = returnedAmounts.get(purchaseId) || 0;
+
+    returnedAmounts.set(
+      purchaseId,
+      roundMoney(currentAmount + purchaseReturn.payableReduction),
+    );
+  }
+
   const outstandingBills = [];
 
   for (const purchase of purchases) {
-    const alreadyAllocated = allocatedAmounts.get(purchase._id.toString()) ?? 0;
+    const purchaseId = purchase._id.toString();
+
+    const alreadyAllocated = allocatedAmounts.get(purchaseId) ?? 0;
+    const alreadyReturned = returnedAmounts.get(purchaseId) ?? 0;
 
     const outstandingAmount = roundMoney(
-      purchase.grandTotal - alreadyAllocated,
+      purchase.grandTotal - alreadyAllocated - alreadyReturned,
     );
 
     if (outstandingAmount < 0) {
       throw new ApiError(
         409,
-        `Purchase ${purchase.purchaseNumber} has allocations exceeding its total amount.`,
+        `Purchase ${purchase.purchaseNumber} has allocations and returns exceeding its total amount.`,
       );
     }
 
@@ -140,6 +170,7 @@ const getOutstandingPurchaseBills = async (supplierId, session) => {
         documentDate: purchase.purchaseDate,
         documentTotal: purchase.grandTotal,
         alreadyAllocated,
+        alreadyReturned,
         outstandingAmount,
       });
     }
@@ -1041,6 +1072,31 @@ const cancelPaymentVoucher = async ({ voucherId, reason, cancelledBy }) => {
 
       if (voucher.status !== "posted") {
         throw new ApiError(409, "Only posted vouchers can be cancelled.");
+      }
+
+      // Prevent cancellation if any allocated purchase has a posted Purchase Return.
+      const allocatedPurchaseIds = [
+        ...new Set(
+          voucher.allocations
+            .filter((item) => item.documentType === "purchase")
+            .map((item) => item.documentId.toString()),
+        ),
+      ];
+
+      if (allocatedPurchaseIds.length > 0) {
+        const postedPurchaseReturn = await PurchaseReturn.findOne({
+          purchase: { $in: allocatedPurchaseIds },
+          status: "posted",
+        })
+          .session(session)
+          .lean();
+
+        if (postedPurchaseReturn) {
+          throw new ApiError(
+            409,
+            `Payment Voucher cannot be cancelled because purchase ${postedPurchaseReturn.purchaseNumber} has a posted Purchase Return (${postedPurchaseReturn.returnNumber}). Cancel the Purchase Return first.`,
+          );
+        }
       }
 
       // Calculate the total amount allocated against purchase bills.
