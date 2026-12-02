@@ -6,17 +6,32 @@ const {
   getPurchaseById,
 } = require("./purchase.service");
 
+const {
+  generatePurchaseInvoiceHtml,
+} = require("./templates/purchaseInvoice.template");
+
 // Create a draft purchase.
 const createPurchaseController = async (req, res, next) => {
   try {
-    const { supplier, supplierInvoiceNumber, purchaseDate, items, notes } =
-      req.validated.body;
+    const {
+      supplier,
+      supplierInvoiceNumber,
+      supplierInvoiceDate,
+      purchaseDate,
+      taxType,
+      items,
+      additionalCosts,
+      notes,
+    } = req.validated.body;
 
     const purchase = await createPurchase({
       supplierId: supplier,
       supplierInvoiceNumber,
+      supplierInvoiceDate,
       purchaseDate,
+      taxType,
       items,
+      additionalCosts,
       notes,
       createdBy: req.user.id,
     });
@@ -106,10 +121,24 @@ const getPurchaseByIdController = async (req, res, next) => {
   }
 };
 
+// Print a purchase record.
+const printPurchaseController = async (req, res, next) => {
+  try {
+    const purchase = await getPurchaseById(req.validated.params.purchaseId);
+
+    const html = generatePurchaseInvoiceHtml(purchase);
+
+    return res.status(200).type("html").send(html);
+  } catch (error) {
+    return next(error);
+  }
+};
+
 module.exports = {
   createPurchaseController,
   receivePurchaseController,
   cancelPurchaseController,
   getPurchasesController,
   getPurchaseByIdController,
+  printPurchaseController,
 };

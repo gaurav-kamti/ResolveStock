@@ -9,7 +9,7 @@ const purchaseItemSchema = new mongoose.Schema(
       required: [true, "Product is required"],
     },
 
-    // Product details saved as snapshots.
+    // Historical product snapshots.
     productName: {
       type: String,
       required: [true, "Product name is required"],
@@ -20,6 +20,13 @@ const purchaseItemSchema = new mongoose.Schema(
       type: String,
       required: [true, "Product SKU is required"],
       trim: true,
+    },
+
+    hsnCode: {
+      type: String,
+      trim: true,
+      default: "",
+      maxlength: [20, "HSN/SAC code cannot exceed 20 characters"],
     },
 
     unit: {
@@ -58,11 +65,33 @@ const purchaseItemSchema = new mongoose.Schema(
       min: [0, "Discount cannot be negative"],
     },
 
+    // Total GST rate and individual component rates.
     gstRate: {
       type: Number,
       default: 0,
       min: [0, "GST rate cannot be negative"],
       max: [100, "GST rate cannot exceed 100"],
+    },
+
+    cgstRate: {
+      type: Number,
+      default: 0,
+      min: [0, "CGST rate cannot be negative"],
+      max: [100, "CGST rate cannot exceed 100"],
+    },
+
+    sgstRate: {
+      type: Number,
+      default: 0,
+      min: [0, "SGST rate cannot be negative"],
+      max: [100, "SGST rate cannot exceed 100"],
+    },
+
+    igstRate: {
+      type: Number,
+      default: 0,
+      min: [0, "IGST rate cannot be negative"],
+      max: [100, "IGST rate cannot exceed 100"],
     },
 
     taxableAmount: {
@@ -71,6 +100,39 @@ const purchaseItemSchema = new mongoose.Schema(
       min: [0, "Taxable amount cannot be negative"],
     },
 
+    // Share of purchase-level additional costs allocated to this item.
+    additionalCostAllocated: {
+      type: Number,
+      default: 0,
+      min: [0, "Allocated additional cost cannot be negative"],
+    },
+
+    // Individual GST component amounts.
+    cgstAmount: {
+      type: Number,
+      default: 0,
+      min: [0, "CGST cannot be negative"],
+    },
+
+    sgstAmount: {
+      type: Number,
+      default: 0,
+      min: [0, "SGST cannot be negative"],
+    },
+
+    igstAmount: {
+      type: Number,
+      default: 0,
+      min: [0, "IGST cannot be negative"],
+    },
+
+    // Whether GST can be claimed as Input Tax Credit.
+    inputTaxCreditEligible: {
+      type: Boolean,
+      default: true,
+    },
+
+    // Combined GST amount.
     taxAmount: {
       type: Number,
       required: true,
@@ -124,10 +186,22 @@ const purchaseSchema = new mongoose.Schema(
       default: "",
     },
 
+    supplierInvoiceDate: {
+      type: Date,
+      default: null,
+    },
+
     purchaseDate: {
       type: Date,
       required: [true, "Purchase date is required"],
       default: Date.now,
+    },
+
+    // GST treatment recorded from the supplier invoice.
+    taxType: {
+      type: String,
+      enum: ["intra_state", "inter_state", "not_applicable"],
+      default: "not_applicable",
     },
 
     items: {
@@ -153,10 +227,60 @@ const purchaseSchema = new mongoose.Schema(
       min: [0, "Discount cannot be negative"],
     },
 
+    // Additional costs directly attributable to bringing
+    // purchased goods to their present location and condition.
+    additionalCosts: {
+      type: [
+        {
+          name: {
+            type: String,
+            required: [true, "Additional cost name is required"],
+            trim: true,
+            maxlength: [
+              100,
+              "Additional cost name cannot exceed 100 characters",
+            ],
+          },
+
+          amount: {
+            type: Number,
+            required: [true, "Additional cost amount is required"],
+            min: [0, "Additional cost cannot be negative"],
+          },
+        },
+      ],
+      default: [],
+    },
+
+    additionalCostTotal: {
+      type: Number,
+      default: 0,
+      min: [0, "Additional cost total cannot be negative"],
+    },
+
     taxableAmount: {
       type: Number,
       required: true,
       min: [0, "Taxable amount cannot be negative"],
+    },
+
+    // Invoice-level GST totals.
+    totalCGST: {
+      type: Number,
+      default: 0,
+      min: [0, "Total CGST cannot be negative"],
+    },
+
+    totalSGST: {
+      type: Number,
+      default: 0,
+      min: [0, "Total SGST cannot be negative"],
+    },
+
+    totalIGST: {
+      type: Number,
+      default: 0,
+      min: [0, "Total IGST cannot be negative"],
     },
 
     taxTotal: {

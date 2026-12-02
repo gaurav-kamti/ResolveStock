@@ -8,6 +8,7 @@ const {
   getVouchersSchema,
   getVoucherByIdSchema,
   cancelVoucherSchema,
+  applyAdvanceAdjustmentSchema,
 } = require("./voucher.validation");
 
 const {
@@ -15,6 +16,7 @@ const {
   getVouchersController,
   getVoucherByIdController,
   cancelVoucherController,
+  applyAdvanceAdjustmentController,
 } = require("./voucher.controller");
 
 const router = express.Router();
@@ -34,6 +36,13 @@ router.get(
 
 // Create a Payment or Receipt Voucher.
 router.post("/", validate(createVoucherSchema), createVoucherController);
+
+// Apply an existing advance against an invoice.
+router.post(
+  "/:voucherId/adjustments",
+  validate(applyAdvanceAdjustmentSchema),
+  applyAdvanceAdjustmentController,
+);
 
 // Cancel a Payment or Receipt Voucher.
 router.patch(

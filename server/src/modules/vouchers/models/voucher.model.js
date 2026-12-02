@@ -181,13 +181,14 @@ const voucherSchema = new mongoose.Schema(
     },
 
     // Supports allocation against multiple purchase or sales documents.
+    // Advance and on-account vouchers can receive allocations later.
     allocations: {
       type: [voucherAllocationSchema],
       default: [],
     },
 
     // Amount not currently allocated to any bill.
-    // This amount can remain as advance credit.
+    // This represents the remaining available advance or credit.
     unallocatedAmount: {
       type: Number,
       required: true,
@@ -274,7 +275,6 @@ const voucherSchema = new mongoose.Schema(
 );
 
 // Validate allocation totals and prevent duplicate bill allocations.
-
 voucherSchema.pre("validate", function () {
   const allocatedAmount = this.allocations.reduce(
     (total, allocation) => total + allocation.allocatedAmount,
@@ -285,6 +285,8 @@ voucherSchema.pre("validate", function () {
 
   const voucherTotal = Math.round(this.amount * 100);
 
+  // Allocated amount + remaining unallocated amount
+  // must always equal the original voucher amount.
   if (total !== voucherTotal) {
     this.invalidate(
       "unallocatedAmount",
@@ -292,7 +294,8 @@ voucherSchema.pre("validate", function () {
     );
   }
 
-  // Against Bill must contain allocations and cannot have an advance amount.
+  // Against Bill must contain allocations and cannot have
+  // an unallocated amount.
   if (this.allocationMode === "against_bill") {
     if (this.allocations.length === 0) {
       this.invalidate(
@@ -309,22 +312,11 @@ voucherSchema.pre("validate", function () {
     }
   }
 
-  // Advance must remain completely unallocated.
-  if (this.allocationMode === "advance") {
-    if (this.allocations.length > 0) {
-      this.invalidate(
-        "allocations",
-        "Advance vouchers cannot contain bill allocations",
-      );
-    }
-
-    if (Math.round(this.unallocatedAmount * 100) !== voucherTotal) {
-      this.invalidate(
-        "unallocatedAmount",
-        "Advance vouchers must keep the entire amount unallocated",
-      );
-    }
-  }
+  // Advance and On Account vouchers can have both:
+  // 1. Existing bill allocations.
+  // 2. A remaining unallocated balance.
+  //
+  // This supports subsequent advance adjustments.
 
   // Payment vouchers can only allocate against purchase documents.
   if (this.voucherType === "payment") {

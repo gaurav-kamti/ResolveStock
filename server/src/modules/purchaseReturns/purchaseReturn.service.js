@@ -55,7 +55,9 @@ const getPurchaseAllocatedAmount = async (purchaseId, supplierId, session) => {
     {
       $group: {
         _id: null,
-        totalAllocated: { $sum: "$allocations.allocatedAmount" },
+        totalAllocated: {
+          $sum: "$allocations.allocatedAmount",
+        },
       },
     },
   ]).session(session);
@@ -64,8 +66,7 @@ const getPurchaseAllocatedAmount = async (purchaseId, supplierId, session) => {
 };
 
 // Calculate a proportional amount for a returned quantity.
-// The final return of an item receives the exact remaining amount,
-// preventing rounding differences across multiple partial returns.
+// The final return receives the exact remaining original amount.
 const calculateReturnAmount = ({
   originalAmount,
   returnedQuantity,
@@ -95,7 +96,7 @@ const createPurchaseReturn = async ({
     let createdPurchaseReturn;
 
     await session.withTransaction(async () => {
-      // Find the original purchase.
+      // 1. Find the original purchase.
       const purchase = await Purchase.findById(purchaseId).session(session);
 
       if (!purchase) {
@@ -109,14 +110,14 @@ const createPurchaseReturn = async ({
         );
       }
 
-      // Find the supplier.
+      // 2. Find the supplier.
       const supplier = await Party.findById(purchase.supplier).session(session);
 
       if (!supplier) {
         throw new ApiError(404, "Purchase supplier not found.");
       }
 
-      // Prevent duplicate purchase item IDs in one return request.
+      // 3. Prevent duplicate purchase item IDs in one return request.
       const requestedItemIds = items.map((item) =>
         item.purchaseItemId.toString(),
       );
@@ -128,7 +129,7 @@ const createPurchaseReturn = async ({
         );
       }
 
-      // Load all previously posted returns for this purchase.
+      // 4. Load all previously posted returns for this purchase.
       const previousReturns = await PurchaseReturn.find({
         purchase: purchase._id,
         status: "posted",
@@ -146,6 +147,9 @@ const createPurchaseReturn = async ({
               quantity: 0,
               discountAmount: 0,
               taxableAmount: 0,
+              cgstAmount: 0,
+              sgstAmount: 0,
+              igstAmount: 0,
               taxAmount: 0,
               totalAmount: 0,
             });
@@ -154,14 +158,17 @@ const createPurchaseReturn = async ({
           const previous = previousItemReturns.get(itemId);
 
           previous.quantity += returnedItem.quantity;
-          previous.discountAmount += returnedItem.discountAmount;
-          previous.taxableAmount += returnedItem.taxableAmount;
-          previous.taxAmount += returnedItem.taxAmount;
-          previous.totalAmount += returnedItem.totalAmount;
+          previous.discountAmount += returnedItem.discountAmount || 0;
+          previous.taxableAmount += returnedItem.taxableAmount || 0;
+          previous.cgstAmount += returnedItem.cgstAmount || 0;
+          previous.sgstAmount += returnedItem.sgstAmount || 0;
+          previous.igstAmount += returnedItem.igstAmount || 0;
+          previous.taxAmount += returnedItem.taxAmount || 0;
+          previous.totalAmount += returnedItem.totalAmount || 0;
         }
       }
 
-      // Calculate return amounts using the original purchase item snapshots.
+      // 5. Calculate return amounts using original purchase snapshots.
       const returnItems = [];
 
       for (const requestedItem of items) {
@@ -178,12 +185,16 @@ const createPurchaseReturn = async ({
         }
 
         const originalQuantity = originalItem.quantity;
+
         const previous = previousItemReturns.get(
           originalItem._id.toString(),
         ) || {
           quantity: 0,
           discountAmount: 0,
           taxableAmount: 0,
+          cgstAmount: 0,
+          sgstAmount: 0,
+          igstAmount: 0,
           taxAmount: 0,
           totalAmount: 0,
         };
@@ -207,8 +218,9 @@ const createPurchaseReturn = async ({
         const isFinalReturn =
           Math.abs(requestedItem.quantity - remainingQuantity) < 1e-9;
 
+        // Reverse the original discount and taxable amount proportionally.
         const discountAmount = calculateReturnAmount({
-          originalAmount: originalItem.discountAmount,
+          originalAmount: originalItem.discountAmount || 0,
           returnedQuantity: requestedItem.quantity,
           originalQuantity,
           alreadyReturnedAmount: previous.discountAmount,
@@ -223,14 +235,60 @@ const createPurchaseReturn = async ({
           isFinalReturn,
         });
 
-        const taxAmount = calculateReturnAmount({
-          originalAmount: originalItem.taxAmount,
-          returnedQuantity: requestedItem.quantity,
-          originalQuantity,
-          alreadyReturnedAmount: previous.taxAmount,
-          isFinalReturn,
-        });
+        // Original GST component amounts.
+        // Older purchases may only have a combined taxAmount.
+        const originalCGST = originalItem.cgstAmount || 0;
+        const originalSGST = originalItem.sgstAmount || 0;
+        const originalIGST = originalItem.igstAmount || 0;
 
+        const hasGSTComponents =
+          originalCGST > 0 || originalSGST > 0 || originalIGST > 0;
+
+        let cgstAmount = 0;
+        let sgstAmount = 0;
+        let igstAmount = 0;
+        let taxAmount = 0;
+
+        if (hasGSTComponents) {
+          // Calculate each GST component independently.
+          cgstAmount = calculateReturnAmount({
+            originalAmount: originalCGST,
+            returnedQuantity: requestedItem.quantity,
+            originalQuantity,
+            alreadyReturnedAmount: previous.cgstAmount,
+            isFinalReturn,
+          });
+
+          sgstAmount = calculateReturnAmount({
+            originalAmount: originalSGST,
+            returnedQuantity: requestedItem.quantity,
+            originalQuantity,
+            alreadyReturnedAmount: previous.sgstAmount,
+            isFinalReturn,
+          });
+
+          igstAmount = calculateReturnAmount({
+            originalAmount: originalIGST,
+            returnedQuantity: requestedItem.quantity,
+            originalQuantity,
+            alreadyReturnedAmount: previous.igstAmount,
+            isFinalReturn,
+          });
+
+          taxAmount = roundMoney(cgstAmount + sgstAmount + igstAmount);
+        } else {
+          // Backward compatibility for old purchases that only stored
+          // the combined GST amount.
+          taxAmount = calculateReturnAmount({
+            originalAmount: originalItem.taxAmount || 0,
+            returnedQuantity: requestedItem.quantity,
+            originalQuantity,
+            alreadyReturnedAmount: previous.taxAmount,
+            isFinalReturn,
+          });
+        }
+
+        // Preserve the exact original item total.
         const totalAmount = calculateReturnAmount({
           originalAmount: originalItem.totalAmount,
           returnedQuantity: requestedItem.quantity,
@@ -239,28 +297,53 @@ const createPurchaseReturn = async ({
           isFinalReturn,
         });
 
+        // Ensure the returned item totals remain internally consistent.
+        if (
+          Math.abs(roundMoney(taxableAmount + taxAmount) - totalAmount) > 0.01
+        ) {
+          throw new ApiError(
+            409,
+            `GST or total amount mismatch found for ${originalItem.productName}. Review the original purchase before returning this item.`,
+          );
+        }
+
         returnItems.push({
           purchaseItemId: originalItem._id,
           product: originalItem.product,
           productName: originalItem.productName,
           sku: originalItem.sku,
+          hsnCode: originalItem.hsnCode || "",
+
           unit: originalItem.unit,
           unitName: originalItem.unitName,
           unitSymbol: originalItem.unitSymbol,
+
           quantity: requestedItem.quantity,
           unitPrice: originalItem.unitPrice,
           discountAmount,
-          gstRate: originalItem.gstRate,
+
+          gstRate: originalItem.gstRate || 0,
+          cgstRate: originalItem.cgstRate || 0,
+          sgstRate: originalItem.sgstRate || 0,
+          igstRate: originalItem.igstRate || 0,
+
           taxableAmount,
+
+          cgstAmount,
+          sgstAmount,
+          igstAmount,
+
           taxAmount,
           totalAmount,
 
-          // This will be replaced with the actual stock movement cost below.
+          // This will be replaced with the actual stock movement cost.
           stockUnitCost: originalItem.unitPrice,
+
+          inputTaxCreditEligible: originalItem.inputTaxCreditEligible ?? true,
         });
       }
 
-      // Calculate the purchase return totals.
+      // 6. Calculate purchase return totals.
       const subtotal = roundMoney(
         returnItems.reduce(
           (total, item) => total + item.quantity * item.unitPrice,
@@ -276,6 +359,18 @@ const createPurchaseReturn = async ({
         returnItems.reduce((total, item) => total + item.taxableAmount, 0),
       );
 
+      const totalCGST = roundMoney(
+        returnItems.reduce((total, item) => total + item.cgstAmount, 0),
+      );
+
+      const totalSGST = roundMoney(
+        returnItems.reduce((total, item) => total + item.sgstAmount, 0),
+      );
+
+      const totalIGST = roundMoney(
+        returnItems.reduce((total, item) => total + item.igstAmount, 0),
+      );
+
       const taxTotal = roundMoney(
         returnItems.reduce((total, item) => total + item.taxAmount, 0),
       );
@@ -284,14 +379,14 @@ const createPurchaseReturn = async ({
         returnItems.reduce((total, item) => total + item.totalAmount, 0),
       );
 
-      // Find payments already allocated against the original purchase.
+      // 7. Find payments already allocated against the original purchase.
       const alreadyPaid = await getPurchaseAllocatedAmount(
         purchase._id,
         supplier._id,
         session,
       );
 
-      // Calculate payable reductions from earlier posted returns.
+      // 8. Calculate payable reductions from earlier posted returns.
       const previousPayableReduction = roundMoney(
         previousReturns.reduce(
           (total, previousReturn) => total + previousReturn.payableReduction,
@@ -299,7 +394,7 @@ const createPurchaseReturn = async ({
         ),
       );
 
-      // Determine the remaining payable amount for this purchase.
+      // 9. Determine the remaining payable amount for this purchase.
       const outstandingAmount = roundMoney(
         purchase.grandTotal - alreadyPaid - previousPayableReduction,
       );
@@ -318,29 +413,43 @@ const createPurchaseReturn = async ({
       // Any excess return value becomes supplier credit.
       const supplierCredit = roundMoney(grandTotal - payableReduction);
 
-      // Generate the return number.
+      // 10. Generate the return number.
       const returnNumber = await generatePurchaseReturnNumber(session);
 
-      // Create the return document.
+      // 11. Create the return document.
       const [purchaseReturn] = await PurchaseReturn.create(
         [
           {
             returnNumber,
+
             purchase: purchase._id,
             purchaseNumber: purchase.purchaseNumber,
+
             supplier: supplier._id,
             supplierName: purchase.supplierName,
             supplierGSTIN: purchase.supplierGSTIN,
             supplierInvoiceNumber: purchase.supplierInvoiceNumber,
+
             returnDate: returnDate ? new Date(returnDate) : new Date(),
+
+            taxType: purchase.taxType,
+
             items: returnItems,
+
             subtotal,
             discountTotal,
             taxableAmount,
+
+            totalCGST,
+            totalSGST,
+            totalIGST,
+
             taxTotal,
             grandTotal,
+
             payableReduction,
             supplierCredit,
+
             reason,
             notes,
             createdBy: performedBy,
@@ -349,7 +458,7 @@ const createPurchaseReturn = async ({
         { session },
       );
 
-      // Reduce stock for every returned item.
+      // 12. Reduce stock for every returned item.
       for (const returnedItem of purchaseReturn.items) {
         const { movement } = await createStockMovement({
           productId: returnedItem.product,
@@ -368,7 +477,7 @@ const createPurchaseReturn = async ({
 
       await purchaseReturn.save({ session });
 
-      // Update supplier balances.
+      // 13. Update supplier balances.
       if (supplier.payableBalance < payableReduction - 0.01) {
         throw new ApiError(
           409,
@@ -390,7 +499,7 @@ const createPurchaseReturn = async ({
 
       await supplier.save({ session });
 
-      // Create supplier ledger entries.
+      // 14. Create supplier ledger entries.
       const ledgerEntries = [];
 
       if (payableReduction > 0) {
@@ -550,7 +659,7 @@ const cancelPurchaseReturn = async ({ returnId, reason, performedBy }) => {
         throw new ApiError(404, "Purchase supplier not found.");
       }
 
-      // Restore the returned stock using the exact cost removed originally.
+      // Restore returned stock using the exact cost removed originally.
       for (const returnedItem of purchaseReturn.items) {
         await createStockMovement({
           productId: returnedItem.product,
@@ -585,6 +694,7 @@ const cancelPurchaseReturn = async ({ returnId, reason, performedBy }) => {
 
       const cancellationDate = new Date();
 
+      // Create reversing supplier ledger entries.
       const ledgerEntries = [];
 
       if (purchaseReturn.payableReduction > 0) {

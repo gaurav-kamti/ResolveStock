@@ -38,28 +38,44 @@ const getPurchaseReturnByIdSchema = z.object({
 });
 
 // Get Purchase Returns with filters and pagination.
-const getPurchaseReturnsQuerySchema = z.object({
-  query: z.object({
-    page: z.coerce.number().int().min(1).default(1),
+const getPurchaseReturnsQuerySchema = z
+  .object({
+    query: z.object({
+      page: z.coerce.number().int().min(1).default(1),
 
-    limit: z.coerce.number().int().min(1).max(100).default(20),
+      limit: z.coerce.number().int().min(1).max(100).default(20),
 
-    purchase: objectIdSchema.optional(),
+      purchase: objectIdSchema.optional(),
 
-    supplier: objectIdSchema.optional(),
+      supplier: objectIdSchema.optional(),
 
-    status: z.enum(["posted", "cancelled"]).optional(),
+      status: z.enum(["posted", "cancelled"]).optional(),
 
-    search: z.string().trim().max(100).optional(),
+      search: z.string().trim().max(100).optional(),
 
-    startDate: z.iso.datetime({ offset: true }).optional(),
+      startDate: z.iso.datetime({ offset: true }).optional(),
 
-    endDate: z.iso.datetime({ offset: true }).optional(),
-  }),
-});
+      endDate: z.iso.datetime({ offset: true }).optional(),
+    }),
+  })
+  .superRefine((data, ctx) => {
+    const { startDate, endDate } = data.query;
+
+    if (startDate && endDate && new Date(endDate) < new Date(startDate)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["query", "endDate"],
+        message: "End date cannot be earlier than start date",
+      });
+    }
+  });
 
 // Cancel Purchase Return.
 const cancelPurchaseReturnSchema = z.object({
+  params: z.object({
+    purchaseReturnId: objectIdSchema,
+  }),
+
   body: z.object({
     reason: z
       .string()

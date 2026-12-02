@@ -7,12 +7,14 @@ const {
 
 // Create a purchase return.
 const createPurchaseReturnController = async (req, res) => {
+  const { purchase, returnDate, items, reason, notes } = req.validated.body;
+
   const purchaseReturn = await createPurchaseReturn({
-    purchaseId: req.body.purchase,
-    returnDate: req.body.returnDate,
-    items: req.body.items,
-    reason: req.body.reason,
-    notes: req.body.notes,
+    purchaseId: purchase,
+    returnDate,
+    items,
+    reason,
+    notes,
     performedBy: req.user.id,
   });
 
@@ -37,9 +39,9 @@ const getPurchaseReturnsController = async (req, res) => {
 
 // Get one purchase return by ID.
 const getPurchaseReturnByIdController = async (req, res) => {
-  const purchaseReturn = await getPurchaseReturnById(
-    req.params.purchaseReturnId,
-  );
+  const { purchaseReturnId } = req.validated.params;
+
+  const purchaseReturn = await getPurchaseReturnById(purchaseReturnId);
 
   return res.status(200).json({
     success: true,
@@ -50,9 +52,12 @@ const getPurchaseReturnByIdController = async (req, res) => {
 
 // Cancel a posted purchase return.
 const cancelPurchaseReturnController = async (req, res) => {
+  const { reason } = req.validated.body;
+  const { purchaseReturnId } = req.validated.params;
+
   const purchaseReturn = await cancelPurchaseReturn({
-    returnId: req.params.purchaseReturnId,
-    reason: req.body.reason,
+    returnId: purchaseReturnId,
+    reason,
     performedBy: req.user.id,
   });
 

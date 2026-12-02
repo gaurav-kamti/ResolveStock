@@ -37,8 +37,11 @@ const generatePurchaseNumber = async (session) => {
 const createPurchase = async ({
   supplierId,
   supplierInvoiceNumber = "",
+  supplierInvoiceDate,
   purchaseDate,
+  taxType,
   items,
+  additionalCosts = [],
   notes = "",
   createdBy,
 }) => {
@@ -68,6 +71,11 @@ const createPurchase = async ({
       let subtotal = 0;
       let discountTotal = 0;
       let taxableAmount = 0;
+
+      let totalCGST = 0;
+      let totalSGST = 0;
+      let totalIGST = 0;
+
       let taxTotal = 0;
       let grandTotal = 0;
 
@@ -98,7 +106,7 @@ const createPurchase = async ({
           );
         }
 
-        // Calculate this item's amounts.
+        // Calculate item subtotal and discount.
         const itemSubtotal = roundMoney(item.quantity * item.unitPrice);
 
         const itemDiscount = roundMoney(item.discountAmount ?? 0);
@@ -112,17 +120,83 @@ const createPurchase = async ({
 
         const itemTaxableAmount = roundMoney(itemSubtotal - itemDiscount);
 
-        const gstRate = item.gstRate ?? product.gstRate;
+        // Use supplier invoice values when provided.
+        // Otherwise, use product defaults.
+        const gstRate = item.gstRate ?? product.gstRate ?? 0;
+        const hsnCode = item.hsnCode ?? product.hsnCode ?? "";
 
-        const itemTaxAmount = roundMoney((itemTaxableAmount * gstRate) / 100);
+        // Validate GST treatment.
+        if (taxType === "not_applicable" && gstRate > 0) {
+          throw new ApiError(
+            400,
+            `GST rate is ${gstRate}% for "${product.name}". Tax type cannot be not_applicable.`,
+          );
+        }
+
+        // Calculate GST component rates.
+        let cgstRate = 0;
+        let sgstRate = 0;
+        let igstRate = 0;
+
+        if (taxType === "intra_state") {
+          cgstRate = gstRate / 2;
+          sgstRate = gstRate / 2;
+        } else if (taxType === "inter_state") {
+          igstRate = gstRate;
+        }
+
+        // Calculate expected GST component amounts.
+        const expectedCGST = roundMoney((itemTaxableAmount * cgstRate) / 100);
+
+        const expectedSGST = roundMoney((itemTaxableAmount * sgstRate) / 100);
+
+        const expectedIGST = roundMoney((itemTaxableAmount * igstRate) / 100);
+
+        // Verify supplier-entered tax amounts.
+        const verifyTaxAmount = (actual, expected, componentName) => {
+          if (
+            actual !== undefined &&
+            Math.abs(roundMoney(actual) - expected) > 0.01
+          ) {
+            throw new ApiError(
+              400,
+              `${componentName} amount for "${product.name}" does not match the GST calculation. Expected approximately ${expected}.`,
+            );
+          }
+
+          return actual === undefined ? expected : roundMoney(actual);
+        };
+
+        const cgstAmount = verifyTaxAmount(
+          item.cgstAmount,
+          expectedCGST,
+          "CGST",
+        );
+
+        const sgstAmount = verifyTaxAmount(
+          item.sgstAmount,
+          expectedSGST,
+          "SGST",
+        );
+
+        const igstAmount = verifyTaxAmount(
+          item.igstAmount,
+          expectedIGST,
+          "IGST",
+        );
+
+        // Calculate total tax from component amounts.
+        const itemTaxAmount = roundMoney(cgstAmount + sgstAmount + igstAmount);
 
         const itemTotal = roundMoney(itemTaxableAmount + itemTaxAmount);
 
-        // Save product and unit snapshots.
+        // Save product, unit and GST snapshots.
         purchaseItems.push({
           product: product._id,
           productName: product.name,
           sku: product.sku,
+          hsnCode,
+
           unit: product.unit._id,
           unitName: product.unit.name,
           unitSymbol: product.unit.symbol,
@@ -130,9 +204,20 @@ const createPurchase = async ({
           quantity: item.quantity,
           unitPrice: item.unitPrice,
           discountAmount: itemDiscount,
+
           gstRate,
+          cgstRate,
+          sgstRate,
+          igstRate,
 
           taxableAmount: itemTaxableAmount,
+
+          cgstAmount,
+          sgstAmount,
+          igstAmount,
+
+          inputTaxCreditEligible: item.inputTaxCreditEligible ?? true,
+
           taxAmount: itemTaxAmount,
           totalAmount: itemTotal,
         });
@@ -141,6 +226,11 @@ const createPurchase = async ({
         subtotal += itemSubtotal;
         discountTotal += itemDiscount;
         taxableAmount += itemTaxableAmount;
+
+        totalCGST += cgstAmount;
+        totalSGST += sgstAmount;
+        totalIGST += igstAmount;
+
         taxTotal += itemTaxAmount;
         grandTotal += itemTotal;
       }
@@ -149,8 +239,80 @@ const createPurchase = async ({
       subtotal = roundMoney(subtotal);
       discountTotal = roundMoney(discountTotal);
       taxableAmount = roundMoney(taxableAmount);
-      taxTotal = roundMoney(taxTotal);
-      grandTotal = roundMoney(grandTotal);
+
+      // Calculate total directly attributable purchase costs.
+      const normalizedAdditionalCosts = additionalCosts.map((cost) => ({
+        name: cost.name,
+        amount: roundMoney(cost.amount),
+      }));
+
+      const additionalCostTotal = roundMoney(
+        normalizedAdditionalCosts.reduce(
+          (total, cost) => total + cost.amount,
+          0,
+        ),
+      );
+
+      // Allocate additional costs proportionally using item taxable values.
+      // Largest-remainder allocation ensures the allocated amounts
+      // add up exactly to the additional cost total.
+      if (additionalCostTotal > 0) {
+        const eligibleItems = purchaseItems
+          .map((item, index) => ({ item, index }))
+          .filter(({ item }) => item.taxableAmount > 0);
+
+        if (eligibleItems.length === 0 || taxableAmount <= 0) {
+          throw new ApiError(
+            400,
+            "Additional costs cannot be allocated because the purchase has no taxable item value.",
+          );
+        }
+
+        const totalCostCents = Math.round(additionalCostTotal * 100);
+
+        const allocations = eligibleItems.map(({ item, index }) => {
+          const exactCents =
+            (totalCostCents * item.taxableAmount) / taxableAmount;
+
+          const allocatedCents = Math.floor(exactCents);
+
+          return {
+            index,
+            allocatedCents,
+            remainder: exactCents - allocatedCents,
+          };
+        });
+
+        let remainingCents =
+          totalCostCents -
+          allocations.reduce(
+            (total, allocation) => total + allocation.allocatedCents,
+            0,
+          );
+
+        // Distribute remaining cents to the largest fractional remainders.
+        const remainderOrder = [...allocations].sort(
+          (a, b) => b.remainder - a.remainder,
+        );
+
+        for (let i = 0; i < remainingCents; i++) {
+          remainderOrder[i].allocatedCents += 1;
+        }
+
+        // Save allocations in their original purchase item positions.
+        for (const allocation of allocations) {
+          purchaseItems[allocation.index].additionalCostAllocated =
+            allocation.allocatedCents / 100;
+        }
+      }
+
+      totalCGST = roundMoney(totalCGST);
+      totalSGST = roundMoney(totalSGST);
+      totalIGST = roundMoney(totalIGST);
+
+      taxTotal = roundMoney(totalCGST + totalSGST + totalIGST);
+
+      grandTotal = roundMoney(taxableAmount + taxTotal);
 
       // 3. Generate purchase number.
       const purchaseNumber = await generatePurchaseNumber(session);
@@ -166,13 +328,27 @@ const createPurchase = async ({
             supplierGSTIN: supplier.gstin,
 
             supplierInvoiceNumber,
+
+            supplierInvoiceDate: supplierInvoiceDate
+              ? new Date(supplierInvoiceDate)
+              : undefined,
+
             purchaseDate: purchaseDate ? new Date(purchaseDate) : new Date(),
+
+            taxType,
 
             items: purchaseItems,
 
             subtotal,
             discountTotal,
+            additionalCosts: normalizedAdditionalCosts,
+            additionalCostTotal,
             taxableAmount,
+
+            totalCGST,
+            totalSGST,
+            totalIGST,
+
             taxTotal,
             grandTotal,
 
@@ -237,13 +413,29 @@ const receivePurchase = async ({ purchaseId, performedBy }) => {
         );
       }
 
-      // 4. Create stock movements for every purchase item.
+      // 4. Create stock movements using the actual inventory cost.
       for (const item of purchase.items) {
+        // Recoverable GST is excluded from inventory cost.
+        // Non-recoverable GST is included.
+        const inputTaxCreditEligible = item.inputTaxCreditEligible ?? true;
+
+        const nonRecoverableTax = inputTaxCreditEligible ? 0 : item.taxAmount;
+
+        // Discount is already deducted in taxableAmount.
+        // Allocated additional costs are included in inventory cost.
+        const additionalCostAllocated = item.additionalCostAllocated ?? 0;
+
+        const totalInventoryCost = roundMoney(
+          item.taxableAmount + nonRecoverableTax + additionalCostAllocated,
+        );
+
+        const unitCost = roundMoney(totalInventoryCost / item.quantity);
+
         await createStockMovement({
           productId: item.product,
           type: "purchase",
           quantity: item.quantity,
-          unitCost: item.unitPrice,
+          unitCost,
           note: `Purchase received: ${purchase.purchaseNumber}`,
           performedBy,
           referenceId: purchase._id,

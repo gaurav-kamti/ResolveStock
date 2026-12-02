@@ -226,9 +226,35 @@ const cancelVoucherSchema = z.object({
   query: z.object({}),
 });
 
+// Validate applying an advance against a purchase bill or sales invoice.
+const applyAdvanceAdjustmentSchema = z.object({
+  body: z.object({
+    documentId: objectIdSchema,
+
+    amount: z
+      .number()
+      .finite("Adjustment amount must be a valid number")
+      .positive("Adjustment amount must be greater than zero"),
+
+    note: z
+      .string()
+      .trim()
+      .max(500, "Note cannot exceed 500 characters")
+      .optional()
+      .default(""),
+  }),
+
+  params: z.object({
+    voucherId: objectIdSchema,
+  }),
+
+  query: z.object({}),
+});
+
 module.exports = {
   createVoucherSchema,
   getVoucherByIdSchema,
   getVouchersSchema,
   cancelVoucherSchema,
+  applyAdvanceAdjustmentSchema,
 };

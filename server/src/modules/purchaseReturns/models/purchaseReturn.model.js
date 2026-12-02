@@ -14,7 +14,6 @@ const purchaseReturnItemSchema = new mongoose.Schema(
       required: [true, "Product is required"],
     },
 
-    // Original purchase item details saved as snapshots.
     productName: {
       type: String,
       required: true,
@@ -25,6 +24,12 @@ const purchaseReturnItemSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
+    },
+
+    hsnCode: {
+      type: String,
+      trim: true,
+      default: "",
     },
 
     unit: {
@@ -70,10 +75,54 @@ const purchaseReturnItemSchema = new mongoose.Schema(
       max: [100, "GST rate cannot exceed 100"],
     },
 
+    cgstRate: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 100,
+    },
+
+    sgstRate: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 100,
+    },
+
+    igstRate: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 100,
+    },
+
+    inputTaxCreditEligible: {
+      type: Boolean,
+      default: true,
+    },
+
     taxableAmount: {
       type: Number,
       required: true,
       min: [0, "Taxable amount cannot be negative"],
+    },
+
+    cgstAmount: {
+      type: Number,
+      default: 0,
+      min: [0, "CGST cannot be negative"],
+    },
+
+    sgstAmount: {
+      type: Number,
+      default: 0,
+      min: [0, "SGST cannot be negative"],
+    },
+
+    igstAmount: {
+      type: Number,
+      default: 0,
+      min: [0, "IGST cannot be negative"],
     },
 
     taxAmount: {
@@ -128,7 +177,6 @@ const purchaseReturnSchema = new mongoose.Schema(
       required: true,
     },
 
-    // Supplier details saved as snapshots.
     supplierName: {
       type: String,
       required: true,
@@ -151,6 +199,12 @@ const purchaseReturnSchema = new mongoose.Schema(
       type: Date,
       required: true,
       default: Date.now,
+    },
+
+    taxType: {
+      type: String,
+      enum: ["intra_state", "inter_state", "not_applicable"],
+      default: "not_applicable",
     },
 
     items: {
@@ -177,6 +231,24 @@ const purchaseReturnSchema = new mongoose.Schema(
     taxableAmount: {
       type: Number,
       required: true,
+      min: 0,
+    },
+
+    totalCGST: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    totalSGST: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    totalIGST: {
+      type: Number,
+      default: 0,
       min: 0,
     },
 
@@ -253,7 +325,7 @@ const purchaseReturnSchema = new mongoose.Schema(
   },
 );
 
-// Indexes for common Purchase Return queries.
+// Indexes.
 purchaseReturnSchema.index({ returnDate: -1 });
 purchaseReturnSchema.index({ purchase: 1, status: 1 });
 purchaseReturnSchema.index({ supplier: 1, returnDate: -1 });

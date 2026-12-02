@@ -23,12 +23,54 @@ const purchaseItemSchema = z.object({
     .min(0, "Discount cannot be negative")
     .default(0),
 
+  hsnCode: z
+    .string()
+    .trim()
+    .max(20, "HSN/SAC code cannot exceed 20 characters")
+    .optional(),
+
   gstRate: z
     .number()
     .finite("GST rate must be a valid number")
     .min(0, "GST rate cannot be negative")
     .max(100, "GST rate cannot exceed 100")
     .optional(),
+
+  // Optional supplier-invoice GST component values.
+  cgstAmount: z
+    .number()
+    .finite("CGST must be a valid number")
+    .min(0, "CGST cannot be negative")
+    .optional(),
+
+  sgstAmount: z
+    .number()
+    .finite("SGST must be a valid number")
+    .min(0, "SGST cannot be negative")
+    .optional(),
+
+  igstAmount: z
+    .number()
+    .finite("IGST must be a valid number")
+    .min(0, "IGST cannot be negative")
+    .optional(),
+
+  // Whether GST can be claimed as Input Tax Credit.
+  inputTaxCreditEligible: z.boolean().optional().default(true),
+});
+
+// Validate additional directly attributable purchase costs.
+const additionalCostSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(1, "Additional cost name is required")
+    .max(100, "Additional cost name cannot exceed 100 characters"),
+
+  amount: z
+    .number()
+    .finite("Additional cost must be a valid number")
+    .min(0, "Additional cost cannot be negative"),
 });
 
 // Create purchase validation.
@@ -43,11 +85,17 @@ const createPurchaseSchema = z.object({
       .optional()
       .default(""),
 
+    supplierInvoiceDate: z.iso.datetime({ offset: true }).optional(),
+
     purchaseDate: z.iso.datetime({ offset: true }).optional(),
+
+    taxType: z.enum(["intra_state", "inter_state", "not_applicable"]),
 
     items: z
       .array(purchaseItemSchema)
       .min(1, "A purchase must contain at least one product"),
+
+    additionalCosts: z.array(additionalCostSchema).optional().default([]),
 
     notes: z
       .string()

@@ -933,6 +933,211 @@ const createReceiptVoucher = async ({
   }
 };
 
+// Apply an existing supplier or customer advance against an invoice.
+const applyAdvanceAdjustment = async ({
+  voucherId,
+  documentId,
+  amount,
+  performedBy,
+  note = "",
+}) => {
+  const session = await mongoose.startSession();
+
+  let updatedVoucher;
+
+  try {
+    await session.withTransaction(async () => {
+      const adjustmentAmount = roundMoney(Number(amount));
+
+      if (!Number.isFinite(adjustmentAmount) || adjustmentAmount <= 0) {
+        throw new ApiError(400, "Adjustment amount must be greater than zero.");
+      }
+
+      const voucher = await Voucher.findById(voucherId).session(session);
+
+      if (!voucher) {
+        throw new ApiError(404, "Voucher not found.");
+      }
+
+      if (voucher.status !== "posted") {
+        throw new ApiError(409, "Only posted vouchers can be adjusted.");
+      }
+
+      if (voucher.allocationMode === "against_bill") {
+        throw new ApiError(
+          400,
+          "Advance adjustments are only allowed for vouchers with an unallocated balance.",
+        );
+      }
+
+      if (adjustmentAmount > voucher.unallocatedAmount) {
+        throw new ApiError(
+          400,
+          `Adjustment exceeds the available advance. Available: ${voucher.unallocatedAmount}.`,
+        );
+      }
+
+      const isPayment = voucher.voucherType === "payment";
+
+      const documentType = isPayment ? "purchase" : "sales";
+
+      const party = await getEligibleParty(
+        voucher.party,
+        voucher.voucherType,
+        session,
+      );
+
+      // Find eligible outstanding documents.
+      const outstandingDocuments = isPayment
+        ? await getOutstandingPurchaseBills(party._id, session)
+        : await getOutstandingSalesInvoices(party._id, session);
+
+      const document = outstandingDocuments.find(
+        (item) => item.documentId.toString() === documentId.toString(),
+      );
+
+      if (!document) {
+        throw new ApiError(
+          404,
+          "Invoice not found, does not belong to this party, is not eligible, or has no outstanding balance.",
+        );
+      }
+
+      if (adjustmentAmount > document.outstandingAmount) {
+        throw new ApiError(
+          400,
+          `Adjustment exceeds the outstanding amount of ${document.documentNumber}. Outstanding: ${document.outstandingAmount}.`,
+        );
+      }
+
+      // Reduce both the advance balance and the corresponding
+      // outstanding party balance.
+      const advanceBalanceField = isPayment
+        ? "receivableBalance"
+        : "payableBalance";
+
+      const outstandingBalanceField = isPayment
+        ? "payableBalance"
+        : "receivableBalance";
+
+      const balanceFilter = {
+        _id: party._id,
+        [advanceBalanceField]: { $gte: adjustmentAmount },
+        [outstandingBalanceField]: { $gte: adjustmentAmount },
+      };
+
+      const balanceUpdate = {
+        $inc: {
+          [advanceBalanceField]: -adjustmentAmount,
+          [outstandingBalanceField]: -adjustmentAmount,
+        },
+      };
+
+      const updatedParty = await Party.findOneAndUpdate(
+        balanceFilter,
+        balanceUpdate,
+        {
+          session,
+          returnDocument: "after",
+        },
+      );
+
+      if (!updatedParty) {
+        throw new ApiError(
+          409,
+          "Party balances are insufficient or have changed. Refresh and try again.",
+        );
+      }
+
+      // A voucher can have only one allocation entry per document.
+      // Increase the existing allocation when adjusting the same
+      // invoice again.
+      const existingAllocation = voucher.allocations.find(
+        (item) =>
+          item.documentType === documentType &&
+          item.documentId.toString() === document.documentId.toString(),
+      );
+
+      if (existingAllocation) {
+        existingAllocation.allocatedAmount = roundMoney(
+          existingAllocation.allocatedAmount + adjustmentAmount,
+        );
+      } else {
+        voucher.allocations.push({
+          documentType,
+          documentId: document.documentId,
+          documentNumber: document.documentNumber,
+          documentDate: document.documentDate,
+          documentTotal: document.documentTotal,
+          allocatedAmount: adjustmentAmount,
+        });
+      }
+
+      voucher.unallocatedAmount = roundMoney(
+        voucher.unallocatedAmount - adjustmentAmount,
+      );
+
+      const adjustmentDate = new Date();
+
+      voucher.allocationHistory.push({
+        action: "allocated",
+        documentType,
+        documentId: document.documentId,
+        documentNumber: document.documentNumber,
+        amount: adjustmentAmount,
+        performedBy,
+        performedAt: adjustmentDate,
+        note: note || `Advance adjusted against ${document.documentNumber}.`,
+      });
+
+      await voucher.save({ session });
+
+      // Record both sides of the adjustment in the party ledger.
+      await PartyLedger.create(
+        [
+          {
+            party: party._id,
+            transactionType: "adjustment",
+            balanceType:
+              advanceBalanceField === "receivableBalance"
+                ? "receivable"
+                : "payable",
+            direction: "decrease",
+            amount: adjustmentAmount,
+            referenceType: "adjustment",
+            referenceId: voucher._id,
+            note: `Advance adjustment from ${voucher.voucherNumber} against ${document.documentNumber}.`,
+            transactionDate: adjustmentDate,
+            performedBy,
+          },
+          {
+            party: party._id,
+            transactionType: "adjustment",
+            balanceType:
+              outstandingBalanceField === "receivableBalance"
+                ? "receivable"
+                : "payable",
+            direction: "decrease",
+            amount: adjustmentAmount,
+            referenceType: "adjustment",
+            referenceId: voucher._id,
+            note: `Invoice settlement against ${document.documentNumber} using ${voucher.voucherNumber}.`,
+            transactionDate: adjustmentDate,
+            performedBy,
+          },
+        ],
+        { session, ordered: true },
+      );
+
+      updatedVoucher = voucher; 
+    });
+
+    return updatedVoucher;
+  } finally {
+    await session.endSession();
+  }
+};
+
 // Get vouchers with pagination, filters and search.
 const getVouchers = async ({
   page = 1,
@@ -1358,6 +1563,7 @@ module.exports = {
   getOutstandingSalesInvoices,
   createPaymentVoucher,
   createReceiptVoucher,
+  applyAdvanceAdjustment,
   getVouchers,
   getVoucherById,
   cancelPaymentVoucher,

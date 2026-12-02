@@ -5,6 +5,7 @@ const {
   getVoucherById,
   cancelPaymentVoucher,
   cancelReceiptVoucher,
+  applyAdvanceAdjustment,
 } = require("./voucher.service");
 
 // Create a Payment or Receipt Voucher.
@@ -121,9 +122,34 @@ const cancelVoucherController = async (req, res, next) => {
   }
 };
 
+// Apply an existing advance against a purchase bill or sales invoice.
+const applyAdvanceAdjustmentController = async (req, res, next) => {
+  try {
+    const { voucherId } = req.validated.params;
+    const { documentId, amount, note } = req.validated.body;
+
+    const voucher = await applyAdvanceAdjustment({
+      voucherId,
+      documentId,
+      amount,
+      note,
+      performedBy: req.user.id,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: "Advance adjusted against invoice successfully.",
+      data: { voucher },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 module.exports = {
   createVoucherController,
   getVouchersController,
   getVoucherByIdController,
   cancelVoucherController,
+  applyAdvanceAdjustmentController,
 };
