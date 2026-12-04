@@ -104,8 +104,10 @@ describe("quantity utility", () => {
       expect(() => toMicroUnits(0.1234567)).toThrow(/6 decimal places/i);
       expect(() => toMicroUnits(0.0000001)).toThrow(/6 decimal places/i);
       expect(() => toMicroUnits(999999.9999991)).toThrow(/6 decimal places/i);
+      expect(() => toMicroUnits(999999.999999001)).toThrow(/6 decimal places/i);
       expect(() => toMicroUnits(999999.00000001)).toThrow(/6 decimal places/i);
       expect(isValidInternalQuantity(1.000000001)).toBe(false);
+      expect(isValidInternalQuantity(999999.999999001)).toBe(false);
     });
 
     test("handles values immediately below, at, and above the tolerance boundary", () => {

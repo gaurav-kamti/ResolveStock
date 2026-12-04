@@ -30,17 +30,23 @@ const MAX_MICRO_UNITS = MAX_QUANTITY * INTERNAL_SCALE; // 1e12
 
 /**
  * Magnitude-aware tolerance for normalizing harmless IEEE-754 representation noise
- * while rejecting genuine >6-decimal precision across the entire [0, MAX_QUANTITY] range.
+ * while rejecting genuine >6-decimal precision across the [0, MAX_QUANTITY] range.
  *
- * IEEE-754 double-precision ULP at `scaled` is ~|scaled| * Number.EPSILON.
- * Using 16 ULPs (with a 1e-9 floor near 0):
- * - At 0.1 + 0.2 (scaled ~3e5): tolerance ~1.07e-9 >> noise (~5.8e-11) -> accepted.
- * - At 1.000000001 (scaled ~1e6): tolerance ~3.55e-9 << diff (1e-3) -> rejected.
- * - At 999999.999999 (scaled ~1e12): tolerance ~3.55e-3 >> noise (~2.4e-4) -> accepted,
- *   while 7th/8th-decimal values (>= 0.01 in micro-unit space) remain rejected.
+ * Derivation:
+ * - A 6-decimal literal rounded to IEEE-754 Number has <= 0.5 ULP error, plus <= 0.5 ULP
+ *   from `* INTERNAL_SCALE`, plus ~1 ULP for a 1-step float op like `0.1 + 0.2` (total <= 3 ULPs).
+ * - At 0.1 + 0.2 (scaled ~3e5): tolerance = 3 * 6.66e-11 ~ 2.0e-10 > noise (5.82e-11) -> accepted.
+ * - At 1.000000001 (scaled ~1e6): tolerance ~ 6.66e-10 << diff (1e-3) -> rejected.
+ * - At 999999.999999001 (scaled ~1e12): tolerance ~ 6.66e-4 < diff (~1.10e-3) -> rejected.
+ *
+ * Mathematical limit of JS Number:
+ * At ~1e6, 1 ULP is 2^-32 (~2.33e-10), so 10th-decimal perturbations (<= 1.16e-10,
+ * e.g. 999999.9999990001) collide bit-for-bit with 999999.999999 after JSON.parse/Number
+ * conversion. A strict 6-decimal guarantee at arbitrary precision would require validating
+ * the raw decimal string before Number conversion.
  */
 const BASE_NOISE_FLOOR = 1e-9;
-const NOISE_ULP_MULTIPLIER = 16;
+const NOISE_ULP_MULTIPLIER = 3;
 
 const getNoiseTolerance = (scaled) =>
   Math.max(BASE_NOISE_FLOOR, Math.abs(scaled) * Number.EPSILON * NOISE_ULP_MULTIPLIER);
