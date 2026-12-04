@@ -134,6 +134,12 @@ const salesReturnItemSchema = new mongoose.Schema(
       min: [0, "Total amount cannot be negative"],
     },
 
+    subtotal: {
+      type: Number,
+      required: true,
+      min: [0, "Subtotal cannot be negative"],
+    },
+
     // Cost of the stock when it was originally sold.
     // Used to value the returned stock.
     stockUnitCost: {

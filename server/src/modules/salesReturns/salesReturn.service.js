@@ -22,6 +22,15 @@ const roundMoney = (amount) => {
   return Math.round((amount + Number.EPSILON) * 100) / 100;
 };
 
+// Round inventory quantities to six decimal places.
+const QUANTITY_DECIMALS = 6;
+
+const roundQuantity = (quantity) => {
+  const factor = 10 ** QUANTITY_DECIMALS;
+
+  return Math.round((Number(quantity) + Number.EPSILON) * factor) / factor;
+};
+
 // Generate the next sales return number.
 const generateSalesReturnNumber = async (session) => {
   const counter = await SalesReturnCounter.findOneAndUpdate(
@@ -55,6 +64,7 @@ const getReturnedItemTotals = (returns) => {
 
   const fields = [
     "quantity",
+    "subtotal",
     "discountAmount",
     "taxableAmount",
     "cgstAmount",
@@ -75,9 +85,32 @@ const getReturnedItemTotals = (returns) => {
       const existing = totals.get(key);
 
       for (const field of fields) {
-        existing[field] = roundMoney(
-          existing[field] + (Number(item[field]) || 0),
-        );
+        // Quantities use six decimal places, not currency rounding.
+        if (field === "quantity") {
+          existing.quantity = roundQuantity(
+            existing.quantity + (Number(item.quantity) || 0),
+          );
+
+          continue;
+        }
+
+        let amount;
+
+        if (field === "subtotal") {
+          // Older return documents did not store subtotal.
+          // Reconstruct it from the original unit price and returned quantity.
+          amount =
+            item.subtotal !== undefined && item.subtotal !== null
+              ? Number(item.subtotal)
+              : roundMoney(
+                  (Number(item.unitPrice) || 0) * (Number(item.quantity) || 0),
+                );
+        } else {
+          amount = Number(item[field]) || 0;
+        }
+
+        // Monetary values continue using two decimal places.
+        existing[field] = roundMoney(existing[field] + amount);
       }
     }
   }
@@ -162,6 +195,7 @@ const buildReturnItems = ({
 
     const alreadyReturned = returnedTotals.get(saleItemId) || {
       quantity: 0,
+      subtotal: 0,
       discountAmount: 0,
       taxableAmount: 0,
       cgstAmount: 0,
@@ -171,12 +205,13 @@ const buildReturnItems = ({
       totalAmount: 0,
     };
 
-    const originalQuantity = Number(originalItem.quantity);
-    const remainingQuantity = roundMoney(
+    const originalQuantity = roundQuantity(originalItem.quantity);
+
+    const remainingQuantity = roundQuantity(
       originalQuantity - alreadyReturned.quantity,
     );
 
-    const returnQuantity = Number(requestedItem.quantity);
+    const returnQuantity = roundQuantity(requestedItem.quantity);
 
     if (returnQuantity > remainingQuantity) {
       throw new ApiError(
@@ -205,13 +240,33 @@ const buildReturnItems = ({
         returnQuantity,
       });
 
-    const subtotal = roundMoney(
-      (Number(originalItem.unitPrice) || 0) * returnQuantity,
+    // Allocate the original invoice subtotal first.
+    const originalSubtotal = roundMoney(
+      (Number(originalItem.unitPrice) || 0) * originalQuantity,
     );
 
-    const discountAmount = allocate("discountAmount");
-    const taxableAmount = allocate("taxableAmount");
+    const subtotal = allocateReturnAmount({
+      originalAmount: originalSubtotal,
+      alreadyReturnedAmount: alreadyReturned.subtotal || 0,
+      originalQuantity,
+      remainingQuantity,
+      returnQuantity,
+    });
 
+    // Allocate discount independently.
+    const discountAmount = allocate("discountAmount");
+
+    // Derive taxable amount to guarantee subtotal reconciliation.
+    const taxableAmount = roundMoney(subtotal - discountAmount);
+
+    if (taxableAmount < 0) {
+      throw new ApiError(
+        409,
+        `Returned discount exceeds the remaining subtotal for ${originalItem.productName}.`,
+      );
+    }
+
+    // Allocate the original GST amounts.
     const cgstAmount = allocate("cgstAmount");
     const sgstAmount = allocate("sgstAmount");
     const igstAmount = allocate("igstAmount");
@@ -235,6 +290,7 @@ const buildReturnItems = ({
       quantity: returnQuantity,
       unitPrice: originalItem.unitPrice,
 
+      subtotal,
       discountAmount,
 
       gstRate: originalItem.gstRate,
@@ -357,12 +413,9 @@ const createSalesReturn = async ({
         originalSaleCosts,
       });
 
-      // Calculate return totals.
+      // Calculate return totals using allocated item snapshots.
       const subtotal = roundMoney(
-        returnItems.reduce(
-          (total, item) => total + item.unitPrice * item.quantity,
-          0,
-        ),
+        returnItems.reduce((total, item) => total + item.subtotal, 0),
       );
 
       const discountTotal = roundMoney(
@@ -389,11 +442,9 @@ const createSalesReturn = async ({
 
       const grandTotal = roundMoney(taxableAmount + taxTotal);
 
-      if (grandTotal <= 0) {
-        throw new ApiError(
-          400,
-          "Sales return amount must be greater than zero.",
-        );
+      // Zero-value returns are valid because stock is still being returned.
+      if (grandTotal < 0) {
+        throw new ApiError(400, "Sales return amount cannot be negative.");
       }
 
       // Calculate how much of this return reduces receivables

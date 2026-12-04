@@ -9,8 +9,12 @@ const salesReturnItemSchema = z.object({
 
   quantity: z
     .number()
-    .finite("Return quantity must be a valid number")
-    .positive("Return quantity must be greater than zero"),
+    .finite()
+    .positive()
+    .refine(
+      (value) => Math.abs(value * 1e6 - Math.round(value * 1e6)) < 1e-6,
+      "Quantity cannot have more than 6 decimal places.",
+    ),
 });
 
 // Create sales return validation.

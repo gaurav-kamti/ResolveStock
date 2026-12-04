@@ -19,7 +19,11 @@ const saleItemSchema = z.object({
   quantity: z
     .number()
     .finite("Quantity must be a valid number")
-    .positive("Quantity must be greater than zero"),
+    .positive("Quantity must be greater than zero")
+    .refine(
+      (value) => Math.abs(value * 1e6 - Math.round(value * 1e6)) < 1e-6,
+      "Quantity cannot have more than 6 decimal places.",
+    ),
 
   unitPrice: z
     .number()
