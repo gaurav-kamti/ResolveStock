@@ -29,11 +29,21 @@ const MAX_QUANTITY = 1_000_000;
 const MAX_MICRO_UNITS = MAX_QUANTITY * INTERNAL_SCALE; // 1e12
 
 /**
- * Tolerance for normalizing harmless IEEE-754 representation noise
- * (e.g. (0.1 + 0.2) * 1e6 = 300000.00000000006 -> diff ~5.8e-11 <= 1e-3),
- * while rejecting genuine >6-decimal inputs (e.g. 0.1234567 * 1e6 = 123456.7 -> diff 0.3 > 1e-3).
+ * Magnitude-aware tolerance for normalizing harmless IEEE-754 representation noise
+ * while rejecting genuine >6-decimal precision across the entire [0, MAX_QUANTITY] range.
+ *
+ * IEEE-754 double-precision ULP at `scaled` is ~|scaled| * Number.EPSILON.
+ * Using 16 ULPs (with a 1e-9 floor near 0):
+ * - At 0.1 + 0.2 (scaled ~3e5): tolerance ~1.07e-9 >> noise (~5.8e-11) -> accepted.
+ * - At 1.000000001 (scaled ~1e6): tolerance ~3.55e-9 << diff (1e-3) -> rejected.
+ * - At 999999.999999 (scaled ~1e12): tolerance ~3.55e-3 >> noise (~2.4e-4) -> accepted,
+ *   while 7th/8th-decimal values (>= 0.01 in micro-unit space) remain rejected.
  */
-const NOISE_TOLERANCE = 1e-3;
+const BASE_NOISE_FLOOR = 1e-9;
+const NOISE_ULP_MULTIPLIER = 16;
+
+const getNoiseTolerance = (scaled) =>
+  Math.max(BASE_NOISE_FLOOR, Math.abs(scaled) * Number.EPSILON * NOISE_ULP_MULTIPLIER);
 
 /**
  * Convert a finite numeric quantity into exact integer micro-units (1e-6).
@@ -66,7 +76,9 @@ const toMicroUnits = (value, { allowNegative = false } = {}) => {
     );
   }
 
-  if (Math.abs(scaled - rounded) > NOISE_TOLERANCE) {
+  const noiseTolerance = getNoiseTolerance(scaled);
+
+  if (Math.abs(scaled - rounded) > noiseTolerance) {
     throw new ApiError(
       400,
       `Quantity cannot have more than ${INTERNAL_DECIMALS} decimal places.`,
@@ -254,7 +266,9 @@ module.exports = {
   INTERNAL_SCALE,
   MAX_QUANTITY,
   MAX_MICRO_UNITS,
-  NOISE_TOLERANCE,
+  BASE_NOISE_FLOOR,
+  NOISE_ULP_MULTIPLIER,
+  getNoiseTolerance,
   toMicroUnits,
   fromMicroUnits,
   isValidInternalQuantity,

@@ -4,6 +4,7 @@ const {
   INTERNAL_SCALE,
   MAX_QUANTITY,
   MAX_MICRO_UNITS,
+  getNoiseTolerance,
   toMicroUnits,
   fromMicroUnits,
   isValidInternalQuantity,
@@ -93,12 +94,31 @@ describe("quantity utility", () => {
       expect(toMicroUnits(0.07)).toBe(70_000);
       expect(toMicroUnits(1.005)).toBe(1_005_000);
       expect(toMicroUnits(1.234567)).toBe(1_234_567);
+      expect(toMicroUnits(999999.999999)).toBe(999_999_999_999);
+      expect(toMicroUnits(999999.01 + 0.02)).toBe(999_999_030_000);
       expect(toMicroUnits(MAX_QUANTITY - 0.01 + 0.01)).toBe(MAX_MICRO_UNITS);
     });
 
     test("rejects genuine precision beyond 6 decimals", () => {
+      expect(() => toMicroUnits(1.000000001)).toThrow(/6 decimal places/i);
       expect(() => toMicroUnits(0.1234567)).toThrow(/6 decimal places/i);
       expect(() => toMicroUnits(0.0000001)).toThrow(/6 decimal places/i);
+      expect(() => toMicroUnits(999999.9999991)).toThrow(/6 decimal places/i);
+      expect(() => toMicroUnits(999999.00000001)).toThrow(/6 decimal places/i);
+      expect(isValidInternalQuantity(1.000000001)).toBe(false);
+    });
+
+    test("handles values immediately below, at, and above the tolerance boundary", () => {
+      // Near scaled = 1e6, tolerance is ~3.55e-9; test just below and just above.
+      const tolAtOne = getNoiseTolerance(1_000_000);
+      const justBelow = 1 + (tolAtOne * 0.5) / INTERNAL_SCALE;
+      const justAbove = 1 + (tolAtOne * 2) / INTERNAL_SCALE;
+      expect(toMicroUnits(justBelow)).toBe(1_000_000);
+      expect(() => toMicroUnits(justAbove)).toThrow(/6 decimal places/i);
+
+      // Near 0, floor is 1e-9; test 1e-16 (below floor) vs 1e-14 (above floor: 1e-8 in micro-units).
+      expect(toMicroUnits(1e-16)).toBe(0);
+      expect(() => toMicroUnits(1e-14)).toThrow(/6 decimal places/i);
     });
 
     test("rejects NaN, Infinity, non-numbers, and out-of-range values", () => {
