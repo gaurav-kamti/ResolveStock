@@ -1,3 +1,5 @@
+const { formatQuantity } = require("../../../utils/quantity");
+
 const escapeHtml = (value = "") => {
   return String(value)
     .replace(/&/g, "&amp;")
@@ -182,7 +184,7 @@ const renderItems = (items = [], showGstColumns = true) => {
 
           <td class="center">${escapeHtml(item.hsnCode || "-")}</td>
 
-          <td class="right">${formatCurrency(item.quantity)}</td>
+          <td class="right">${formatQuantity(item.quantity)}</td>
 
           <td class="center">
             ${escapeHtml(item.unitSymbol || item.unitName || "-")}
