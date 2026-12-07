@@ -1,5 +1,7 @@
 const { z } = require("zod");
 
+const { legacyReturnQuantitySchema } = require("../../utils/quantity");
+
 // Validate MongoDB ObjectId.
 const objectIdSchema = z.string().regex(/^[0-9a-fA-F]{24}$/, "Invalid ID");
 
@@ -7,14 +9,7 @@ const objectIdSchema = z.string().regex(/^[0-9a-fA-F]{24}$/, "Invalid ID");
 const salesReturnItemSchema = z.object({
   saleItemId: objectIdSchema,
 
-  quantity: z
-    .number()
-    .finite()
-    .positive()
-    .refine(
-      (value) => Math.abs(value * 1e6 - Math.round(value * 1e6)) < 1e-6,
-      "Quantity cannot have more than 6 decimal places.",
-    ),
+  quantity: legacyReturnQuantitySchema,
 });
 
 // Create sales return validation.

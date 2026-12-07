@@ -15,20 +15,21 @@ const { getSalesAllocatedAmounts } = require("../vouchers/voucher.service");
 
 const { createStockMovement } = require("../inventory/inventory.service");
 
+const {
+  addQty,
+  subQty,
+  cmpQty,
+  toMicroUnits,
+  fromMicroUnits,
+  isValidNewQuantity,
+  isValidInternalQuantity,
+} = require("../../utils/quantity");
+
 const ApiError = require("../../utils/ApiError");
 
 // Round currency values to two decimal places.
 const roundMoney = (amount) => {
   return Math.round((amount + Number.EPSILON) * 100) / 100;
-};
-
-// Round inventory quantities to six decimal places.
-const QUANTITY_DECIMALS = 6;
-
-const roundQuantity = (quantity) => {
-  const factor = 10 ** QUANTITY_DECIMALS;
-
-  return Math.round((Number(quantity) + Number.EPSILON) * factor) / factor;
 };
 
 // Generate the next sales return number.
@@ -85,10 +86,11 @@ const getReturnedItemTotals = (returns) => {
       const existing = totals.get(key);
 
       for (const field of fields) {
-        // Quantities use six decimal places, not currency rounding.
+        // Quantities use exact micro-unit arithmetic, not currency rounding.
         if (field === "quantity") {
-          existing.quantity = roundQuantity(
-            existing.quantity + (Number(item.quantity) || 0),
+          existing.quantity = addQty(
+            existing.quantity,
+            Number(item.quantity) || 0,
           );
 
           continue;
@@ -133,7 +135,7 @@ const allocateReturnAmount = ({
     return 0;
   }
 
-  if (returnQuantity >= remainingQuantity) {
+  if (cmpQty(returnQuantity, remainingQuantity) >= 0) {
     return remainingAmount;
   }
 
@@ -205,15 +207,38 @@ const buildReturnItems = ({
       totalAmount: 0,
     };
 
-    const originalQuantity = roundQuantity(originalItem.quantity);
-
-    const remainingQuantity = roundQuantity(
-      originalQuantity - alreadyReturned.quantity,
+    const originalQuantity = fromMicroUnits(
+      toMicroUnits(originalItem.quantity),
     );
 
-    const returnQuantity = roundQuantity(requestedItem.quantity);
+    const remainingQuantity = subQty(
+      originalQuantity,
+      alreadyReturned.quantity,
+    );
 
-    if (returnQuantity > remainingQuantity) {
+    if (!isValidInternalQuantity(requestedItem.quantity)) {
+      throw new ApiError(
+        400,
+        `Invalid return quantity for ${originalItem.productName}.`,
+      );
+    }
+
+    const returnQuantity = fromMicroUnits(
+      toMicroUnits(requestedItem.quantity),
+    );
+
+    const isExactLegacyRemainder =
+      cmpQty(returnQuantity, remainingQuantity) === 0 &&
+      !isValidNewQuantity(remainingQuantity);
+
+    if (!isValidNewQuantity(returnQuantity) && !isExactLegacyRemainder) {
+      throw new ApiError(
+        400,
+        `Quantity cannot have more than 2 decimal places for ${originalItem.productName}.`,
+      );
+    }
+
+    if (cmpQty(returnQuantity, remainingQuantity) > 0) {
       throw new ApiError(
         409,
         `Cannot return ${returnQuantity} units of ${originalItem.productName}. Only ${remainingQuantity} units remain eligible for return.`,

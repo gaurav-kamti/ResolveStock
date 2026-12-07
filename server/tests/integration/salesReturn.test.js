@@ -240,6 +240,39 @@ describe("Sales Return integration tests (Phase 3)", () => {
       ).rejects.toMatchObject({ statusCode: 409 });
     });
 
+    test("handles 0.1 + 0.2 + 0.3 repeated partial returns without float drift", async () => {
+      const sale = await seedCompletedSale({ quantity: 0.6, stockAfterSale: 10 });
+      const saleItem = sale.items[0];
+
+      await createSalesReturn({
+        saleId: sale._id,
+        items: [{ saleItemId: saleItem._id, quantity: 0.1 }],
+        createdBy: user._id,
+      });
+      await createSalesReturn({
+        saleId: sale._id,
+        items: [{ saleItemId: saleItem._id, quantity: 0.2 }],
+        createdBy: user._id,
+      });
+      const r3 = await createSalesReturn({
+        saleId: sale._id,
+        items: [{ saleItemId: saleItem._id, quantity: 0.3 }],
+        createdBy: user._id,
+      });
+
+      expect(r3.items[0].quantity).toBe(0.3);
+      const stock = await Stock.findOne({ product: product._id });
+      expect(stock.quantity).toBe(10.6);
+
+      await expect(
+        createSalesReturn({
+          saleId: sale._id,
+          items: [{ saleItemId: saleItem._id, quantity: 0.01 }],
+          createdBy: user._id,
+        }),
+      ).rejects.toMatchObject({ statusCode: 409 });
+    });
+
     test.each([0.001, 0.125, 0.234567, 0.1234567])(
       "rejects arbitrary >2-decimal return quantity %p on a normal 2-decimal sale with 400",
       async (badQty) => {
