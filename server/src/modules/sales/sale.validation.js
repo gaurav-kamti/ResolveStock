@@ -1,6 +1,7 @@
 const { z } = require("zod");
 
 const { isValidIndiaStateCode } = require("../../utils/indiaStates");
+const { quantitySchema } = require("../../utils/quantity");
 
 // Validate MongoDB ObjectId.
 const objectIdSchema = z.string().regex(/^[0-9a-fA-F]{24}$/, "Invalid ID");
@@ -16,14 +17,7 @@ const stateCodeSchema = z
 const saleItemSchema = z.object({
   product: objectIdSchema,
 
-  quantity: z
-    .number()
-    .finite("Quantity must be a valid number")
-    .positive("Quantity must be greater than zero")
-    .refine(
-      (value) => Math.abs(value * 1e6 - Math.round(value * 1e6)) < 1e-6,
-      "Quantity cannot have more than 6 decimal places.",
-    ),
+  quantity: quantitySchema,
 
   unitPrice: z
     .number()

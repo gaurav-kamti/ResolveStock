@@ -1,5 +1,7 @@
 const { z } = require("zod");
 
+const { quantitySchema } = require("../../utils/quantity");
+
 // Validate MongoDB ObjectId.
 const objectIdSchema = z.string().regex(/^[0-9a-fA-F]{24}$/, "Invalid ID");
 
@@ -24,10 +26,7 @@ const createMovementSchema = z.object({
 
     type: z.enum(manualMovementTypes),
 
-    quantity: z
-      .number()
-      .finite("Quantity must be a valid number")
-      .positive("Quantity must be greater than zero"),
+    quantity: quantitySchema,
 
     unitCost: z
       .number()

@@ -1,5 +1,7 @@
 const { z } = require("zod");
 
+const { nonNegativeQuantitySchema } = require("../../utils/quantity");
+
 // Validate MongoDB ObjectId.
 const objectIdSchema = z.string().regex(/^[0-9a-fA-F]{24}$/, "Invalid ID");
 
@@ -51,10 +53,7 @@ const productFields = {
     .trim()
     .max(20, "HSN/SAC code cannot exceed 20 characters"),
 
-  minimumStockLevel: z
-    .number()
-    .finite("Minimum stock level must be a valid number")
-    .min(0, "Minimum stock level cannot be negative"),
+  minimumStockLevel: nonNegativeQuantitySchema,
 
   isActive: z.boolean(),
 };

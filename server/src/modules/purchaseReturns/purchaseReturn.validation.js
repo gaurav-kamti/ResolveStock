@@ -1,5 +1,7 @@
 const { z } = require("zod");
 
+const { quantitySchema } = require("../../utils/quantity");
+
 // Validate MongoDB ObjectId.
 const objectIdSchema = z.string().regex(/^[0-9a-fA-F]{24}$/, "Invalid ID");
 
@@ -7,10 +9,7 @@ const objectIdSchema = z.string().regex(/^[0-9a-fA-F]{24}$/, "Invalid ID");
 const purchaseReturnItemSchema = z.object({
   purchaseItemId: objectIdSchema,
 
-  quantity: z
-    .number()
-    .finite("Return quantity must be a valid number")
-    .positive("Return quantity must be greater than zero"),
+  quantity: quantitySchema,
 });
 
 // Create Purchase Return.
