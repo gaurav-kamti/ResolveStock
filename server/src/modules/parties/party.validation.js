@@ -213,8 +213,10 @@ const getPartyLedgerSchema = z.object({
         .enum([
           "opening_balance",
           "purchase",
+          "purchase_cancel",
           "purchase_return",
           "sale",
+          "sale_cancel",
           "sales_return",
           "payment",
           "receipt",
