@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { isValidInternalQuantity } = require("../../../utils/quantity");
 
 // Individual product returned against an original sales invoice item.
 const salesReturnItemSchema = new mongoose.Schema(
@@ -56,6 +57,10 @@ const salesReturnItemSchema = new mongoose.Schema(
       type: Number,
       required: [true, "Return quantity is required"],
       min: [0.000001, "Return quantity must be greater than zero"],
+      validate: {
+        validator: (value) => isValidInternalQuantity(value),
+        message: "Return quantity cannot have more than 6 decimal places.",
+      },
     },
 
     unitPrice: {

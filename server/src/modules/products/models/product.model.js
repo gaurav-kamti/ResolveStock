@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { isValidNewQuantity } = require("../../../utils/quantity");
 
 const productSchema = new mongoose.Schema(
   {
@@ -68,6 +69,10 @@ const productSchema = new mongoose.Schema(
       type: Number,
       default: 0,
       min: [0, "Minimum stock level cannot be negative"],
+      validate: {
+        validator: (value) => isValidNewQuantity(value, { allowZero: true }),
+        message: "Minimum stock level cannot have more than 2 decimal places.",
+      },
     },
 
     isActive: {

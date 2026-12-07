@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { isValidInternalQuantity } = require("../../../utils/quantity");
 
 const stockSchema = new mongoose.Schema(
   {
@@ -13,6 +14,11 @@ const stockSchema = new mongoose.Schema(
       required: true,
       default: 0,
       min: [0, "Stock quantity cannot be negative"],
+      validate: {
+        validator: (value) =>
+          isValidInternalQuantity(value, { allowZero: true }),
+        message: "Stock quantity cannot have more than 6 decimal places.",
+      },
     },
 
     averageCost: {

@@ -12,6 +12,9 @@ const Sale = require("../../src/modules/sales/models/sale.model");
 const SalesReturn = require("../../src/modules/salesReturns/models/salesReturn.model");
 
 const {
+  isValidNewQuantity,
+} = require("../../src/utils/quantity");
+const {
   createSalesReturnSchema,
 } = require("../../src/modules/salesReturns/salesReturn.validation");
 const {
@@ -99,12 +102,14 @@ describe("Sales Return integration tests (Phase 3)", () => {
 
     const invoiceNumber = `INV-TEST-${String(invSeq++).padStart(4, "0")}`;
 
-    const sale = await Sale.create({
+    const saleDoc = {
+      _id: new mongoose.Types.ObjectId(),
       invoiceNumber,
       customer: customer._id,
       customerName: customer.name,
       items: [
         {
+          _id: new mongoose.Types.ObjectId(),
           product: product._id,
           productName: product.name,
           sku: product.sku,
@@ -137,7 +142,20 @@ describe("Sales Return integration tests (Phase 3)", () => {
       status: "completed",
       completedAt: new Date(),
       createdBy: user._id,
-    });
+    };
+
+    const isLegacy = !isValidNewQuantity(quantity);
+    let sale;
+    if (isLegacy) {
+      await Sale.collection.insertOne({
+        ...saleDoc,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      sale = await Sale.findById(saleDoc._id);
+    } else {
+      sale = await Sale.create(saleDoc);
+    }
 
     await Stock.create({
       product: product._id,
@@ -146,7 +164,7 @@ describe("Sales Return integration tests (Phase 3)", () => {
     });
 
     if (createMovement) {
-      await StockMovement.create({
+      const movementDoc = {
         product: product._id,
         type: "sale",
         direction: "out",
@@ -155,7 +173,16 @@ describe("Sales Return integration tests (Phase 3)", () => {
         referenceType: "sale",
         referenceId: sale._id,
         performedBy: user._id,
-      });
+      };
+      if (isLegacy) {
+        await StockMovement.collection.insertOne({
+          ...movementDoc,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+      } else {
+        await StockMovement.create(movementDoc);
+      }
     }
 
     return sale;

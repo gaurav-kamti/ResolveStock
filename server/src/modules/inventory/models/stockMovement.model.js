@@ -1,4 +1,17 @@
 const mongoose = require("mongoose");
+const {
+  isValidNewQuantity,
+  isValidInternalQuantity,
+} = require("../../../utils/quantity");
+
+const INTERNAL_PRECISION_MOVEMENT_TYPES = new Set([
+  "sales_return",
+  "purchase_return",
+  "sales_cancel",
+  "sales_return_cancel",
+  "purchase_cancel",
+  "purchase_return_cancel",
+]);
 
 const stockMovementSchema = new mongoose.Schema(
   {
@@ -36,6 +49,15 @@ const stockMovementSchema = new mongoose.Schema(
       type: Number,
       required: [true, "Movement quantity is required"],
       min: [0.000001, "Quantity must be greater than zero"],
+      validate: {
+        validator: function (value) {
+          if (this && INTERNAL_PRECISION_MOVEMENT_TYPES.has(this.type)) {
+            return isValidInternalQuantity(value);
+          }
+          return isValidNewQuantity(value);
+        },
+        message: "Movement quantity exceeds allowed decimal precision.",
+      },
     },
 
     unitCost: {

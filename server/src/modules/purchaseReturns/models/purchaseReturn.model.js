@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { isValidNewQuantity } = require("../../../utils/quantity");
 
 // Individual product inside a purchase return.
 const purchaseReturnItemSchema = new mongoose.Schema(
@@ -54,6 +55,10 @@ const purchaseReturnItemSchema = new mongoose.Schema(
       type: Number,
       required: true,
       min: [0.000001, "Return quantity must be greater than zero"],
+      validate: {
+        validator: (value) => isValidNewQuantity(value),
+        message: "Return quantity cannot have more than 2 decimal places.",
+      },
     },
 
     unitPrice: {

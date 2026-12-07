@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { isValidNewQuantity } = require("../../../utils/quantity");
 
 // Individual product inside a purchase.
 const purchaseItemSchema = new mongoose.Schema(
@@ -51,6 +52,10 @@ const purchaseItemSchema = new mongoose.Schema(
       type: Number,
       required: [true, "Quantity is required"],
       min: [0.000001, "Quantity must be greater than zero"],
+      validate: {
+        validator: (value) => isValidNewQuantity(value),
+        message: "Quantity cannot have more than 2 decimal places.",
+      },
     },
 
     unitPrice: {
