@@ -12,6 +12,7 @@ const Voucher = require("../vouchers/models/voucher.model");
 const BusinessSettings = require("../settings/models/businessSettings.model");
 
 const { getIndiaStateByCode } = require("../../utils/indiaStates");
+const { addQty, cmpQty, isValidNewQuantity } = require("../../utils/quantity");
 
 const ApiError = require("../../utils/ApiError");
 
@@ -141,6 +142,13 @@ const createSale = async ({
       let grandTotal = 0;
 
       for (const item of items) {
+        if (!isValidNewQuantity(item.quantity)) {
+          throw new ApiError(
+            400,
+            "Quantity must be a valid positive number with at most 2 decimal places.",
+          );
+        }
+
         const product = await Product.findOne({
           _id: item.product,
           isActive: true,
@@ -551,7 +559,10 @@ const cancelSale = async ({ saleId, reason = "", cancelledBy }) => {
 
         const currentQuantity = expectedQuantities.get(productId) ?? 0;
 
-        expectedQuantities.set(productId, currentQuantity + item.quantity);
+        expectedQuantities.set(
+          productId,
+          addQty(currentQuantity, item.quantity),
+        );
       }
 
       for (const movement of originalMovements) {
@@ -559,7 +570,10 @@ const cancelSale = async ({ saleId, reason = "", cancelledBy }) => {
 
         const currentQuantity = actualQuantities.get(productId) ?? 0;
 
-        actualQuantities.set(productId, currentQuantity + movement.quantity);
+        actualQuantities.set(
+          productId,
+          addQty(currentQuantity, movement.quantity),
+        );
       }
 
       // Verify that every invoice item has matching stock movements.
@@ -575,7 +589,7 @@ const cancelSale = async ({ saleId, reason = "", cancelledBy }) => {
 
         if (
           actualQuantity === undefined ||
-          Math.abs(actualQuantity - expectedQuantity) > 0.000001
+          cmpQty(actualQuantity, expectedQuantity) !== 0
         ) {
           throw new ApiError(
             409,

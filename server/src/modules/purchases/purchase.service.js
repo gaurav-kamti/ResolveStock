@@ -9,6 +9,7 @@ const PurchaseReturn = require("../purchaseReturns/models/purchaseReturn.model")
 const Voucher = require("../vouchers/models/voucher.model");
 
 const { createStockMovement } = require("../inventory/inventory.service");
+const { isValidNewQuantity } = require("../../utils/quantity");
 
 const ApiError = require("../../utils/ApiError");
 
@@ -80,6 +81,13 @@ const createPurchase = async ({
       let grandTotal = 0;
 
       for (const item of items) {
+        if (!isValidNewQuantity(item.quantity)) {
+          throw new ApiError(
+            400,
+            "Quantity must be a valid positive number with at most 2 decimal places.",
+          );
+        }
+
         // Find an active product and its active unit.
         const product = await Product.findOne({
           _id: item.product,

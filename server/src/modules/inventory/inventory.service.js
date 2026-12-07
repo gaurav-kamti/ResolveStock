@@ -4,7 +4,24 @@ const Product = require("../products/models/product.model");
 const Stock = require("./models/stock.model");
 const StockMovement = require("./models/stockMovement.model");
 
+const {
+  addQty,
+  subQty,
+  cmpQty,
+  isValidNewQuantity,
+  isValidInternalQuantity,
+} = require("../../utils/quantity");
+
 const ApiError = require("../../utils/ApiError");
+
+const INTERNAL_PRECISION_MOVEMENT_TYPES = new Set([
+  "sales_return",
+  "purchase_return",
+  "sales_cancel",
+  "sales_return_cancel",
+  "purchase_cancel",
+  "purchase_return_cancel",
+]);
 
 // Determine whether a movement increases or decreases stock.
 const movementDirections = {
@@ -95,14 +112,14 @@ const performStockMovement = async ({
     // Calculate weighted average cost.
     const currentValue = stock.quantity * stock.averageCost;
     const incomingValue = quantity * movementCost;
-    const newQuantity = stock.quantity + quantity;
+    const newQuantity = addQty(stock.quantity, quantity);
 
     stock.averageCost = (currentValue + incomingValue) / newQuantity;
 
     stock.quantity = newQuantity;
   } else {
     // Prevent stock from becoming negative.
-    if (stock.quantity < quantity) {
+    if (cmpQty(stock.quantity, quantity) < 0) {
       throw new ApiError(
         400,
         `Insufficient stock. Available: ${stock.quantity}, requested: ${quantity}.`,
@@ -110,7 +127,7 @@ const performStockMovement = async ({
     }
 
     movementCost = stock.averageCost;
-    stock.quantity -= quantity;
+    stock.quantity = subQty(stock.quantity, quantity);
   }
 
   // Save the updated stock balance.
@@ -157,8 +174,18 @@ const createStockMovement = async ({
     throw new ApiError(400, "Invalid stock movement type.");
   }
 
-  if (!Number.isFinite(quantity) || quantity <= 0) {
-    throw new ApiError(400, "Quantity must be greater than zero.");
+  const isInternalPrecision = INTERNAL_PRECISION_MOVEMENT_TYPES.has(type);
+  const isValidQty = isInternalPrecision
+    ? isValidInternalQuantity(quantity)
+    : isValidNewQuantity(quantity);
+
+  if (!isValidQty) {
+    throw new ApiError(
+      400,
+      isInternalPrecision
+        ? "Quantity must be a valid positive number with at most 6 decimal places."
+        : "Quantity must be a valid positive number with at most 2 decimal places.",
+    );
   }
 
   // If another service supplied a session, reuse it.

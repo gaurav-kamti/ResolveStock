@@ -9,6 +9,15 @@ const PurchaseReturn = require("./models/purchaseReturn.model");
 const PurchaseReturnCounter = require("./models/purchaseReturnCounter.model");
 
 const { createStockMovement } = require("../inventory/inventory.service");
+const {
+  addQty,
+  subQty,
+  cmpQty,
+  toMicroUnits,
+  fromMicroUnits,
+  isValidNewQuantity,
+  isValidInternalQuantity,
+} = require("../../utils/quantity");
 
 const ApiError = require("../../utils/ApiError");
 
@@ -157,7 +166,10 @@ const createPurchaseReturn = async ({
 
           const previous = previousItemReturns.get(itemId);
 
-          previous.quantity += returnedItem.quantity;
+          previous.quantity = addQty(
+            previous.quantity,
+            Number(returnedItem.quantity) || 0,
+          );
           previous.discountAmount += returnedItem.discountAmount || 0;
           previous.taxableAmount += returnedItem.taxableAmount || 0;
           previous.cgstAmount += returnedItem.cgstAmount || 0;
@@ -184,7 +196,9 @@ const createPurchaseReturn = async ({
           );
         }
 
-        const originalQuantity = originalItem.quantity;
+        const originalQuantity = fromMicroUnits(
+          toMicroUnits(originalItem.quantity),
+        );
 
         const previous = previousItemReturns.get(
           originalItem._id.toString(),
@@ -199,29 +213,50 @@ const createPurchaseReturn = async ({
           totalAmount: 0,
         };
 
-        const remainingQuantity = originalQuantity - previous.quantity;
+        const remainingQuantity = subQty(originalQuantity, previous.quantity);
 
-        if (remainingQuantity <= 0) {
+        if (cmpQty(remainingQuantity, 0) <= 0) {
           throw new ApiError(
             409,
             `All purchased quantity for ${originalItem.productName} has already been returned.`,
           );
         }
 
-        if (requestedItem.quantity > remainingQuantity + 1e-9) {
+        if (!isValidInternalQuantity(requestedItem.quantity)) {
           throw new ApiError(
             400,
-            `Cannot return ${requestedItem.quantity} units of ${originalItem.productName}. Remaining returnable quantity: ${remainingQuantity}.`,
+            `Invalid return quantity for ${originalItem.productName}.`,
           );
         }
 
-        const isFinalReturn =
-          Math.abs(requestedItem.quantity - remainingQuantity) < 1e-9;
+        const returnQuantity = fromMicroUnits(
+          toMicroUnits(requestedItem.quantity),
+        );
+
+        const isExactLegacyRemainder =
+          cmpQty(returnQuantity, remainingQuantity) === 0 &&
+          !isValidNewQuantity(remainingQuantity);
+
+        if (!isValidNewQuantity(returnQuantity) && !isExactLegacyRemainder) {
+          throw new ApiError(
+            400,
+            `Quantity cannot have more than 2 decimal places for ${originalItem.productName}.`,
+          );
+        }
+
+        if (cmpQty(returnQuantity, remainingQuantity) > 0) {
+          throw new ApiError(
+            409,
+            `Cannot return ${returnQuantity} units of ${originalItem.productName}. Remaining returnable quantity: ${remainingQuantity}.`,
+          );
+        }
+
+        const isFinalReturn = cmpQty(returnQuantity, remainingQuantity) === 0;
 
         // Reverse the original discount and taxable amount proportionally.
         const discountAmount = calculateReturnAmount({
           originalAmount: originalItem.discountAmount || 0,
-          returnedQuantity: requestedItem.quantity,
+          returnedQuantity: returnQuantity,
           originalQuantity,
           alreadyReturnedAmount: previous.discountAmount,
           isFinalReturn,
@@ -229,7 +264,7 @@ const createPurchaseReturn = async ({
 
         const taxableAmount = calculateReturnAmount({
           originalAmount: originalItem.taxableAmount,
-          returnedQuantity: requestedItem.quantity,
+          returnedQuantity: returnQuantity,
           originalQuantity,
           alreadyReturnedAmount: previous.taxableAmount,
           isFinalReturn,
@@ -253,7 +288,7 @@ const createPurchaseReturn = async ({
           // Calculate each GST component independently.
           cgstAmount = calculateReturnAmount({
             originalAmount: originalCGST,
-            returnedQuantity: requestedItem.quantity,
+            returnedQuantity: returnQuantity,
             originalQuantity,
             alreadyReturnedAmount: previous.cgstAmount,
             isFinalReturn,
@@ -261,7 +296,7 @@ const createPurchaseReturn = async ({
 
           sgstAmount = calculateReturnAmount({
             originalAmount: originalSGST,
-            returnedQuantity: requestedItem.quantity,
+            returnedQuantity: returnQuantity,
             originalQuantity,
             alreadyReturnedAmount: previous.sgstAmount,
             isFinalReturn,
@@ -269,7 +304,7 @@ const createPurchaseReturn = async ({
 
           igstAmount = calculateReturnAmount({
             originalAmount: originalIGST,
-            returnedQuantity: requestedItem.quantity,
+            returnedQuantity: returnQuantity,
             originalQuantity,
             alreadyReturnedAmount: previous.igstAmount,
             isFinalReturn,
@@ -281,7 +316,7 @@ const createPurchaseReturn = async ({
           // the combined GST amount.
           taxAmount = calculateReturnAmount({
             originalAmount: originalItem.taxAmount || 0,
-            returnedQuantity: requestedItem.quantity,
+            returnedQuantity: returnQuantity,
             originalQuantity,
             alreadyReturnedAmount: previous.taxAmount,
             isFinalReturn,
@@ -291,7 +326,7 @@ const createPurchaseReturn = async ({
         // Preserve the exact original item total.
         const totalAmount = calculateReturnAmount({
           originalAmount: originalItem.totalAmount,
-          returnedQuantity: requestedItem.quantity,
+          returnedQuantity: returnQuantity,
           originalQuantity,
           alreadyReturnedAmount: previous.totalAmount,
           isFinalReturn,
@@ -318,7 +353,7 @@ const createPurchaseReturn = async ({
           unitName: originalItem.unitName,
           unitSymbol: originalItem.unitSymbol,
 
-          quantity: requestedItem.quantity,
+          quantity: returnQuantity,
           unitPrice: originalItem.unitPrice,
           discountAmount,
 
