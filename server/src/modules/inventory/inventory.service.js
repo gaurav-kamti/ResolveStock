@@ -10,6 +10,7 @@ const {
   cmpQty,
   isValidNewQuantity,
   isValidInternalQuantity,
+  assertValidQuantityForUnit,
 } = require("../../utils/quantity");
 
 const ApiError = require("../../utils/ApiError");
@@ -68,10 +69,16 @@ const performStockMovement = async ({
     productFilter.isActive = true;
   }
 
-  const product = await Product.findOne(productFilter).session(session);
+  const product = await Product.findOne(productFilter)
+    .populate("unit", "name symbol normalizedSymbol maxDecimals")
+    .session(session);
 
   if (!product) {
     throw new ApiError(404, "Product not found or inactive.");
+  }
+
+  if (!INTERNAL_PRECISION_MOVEMENT_TYPES.has(type)) {
+    assertValidQuantityForUnit(quantity, product.unit, { label: "Quantity" });
   }
 
   // An opening stock entry can only be recorded once per product.

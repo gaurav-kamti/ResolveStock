@@ -1,4 +1,10 @@
 const Unit = require("./models/unit.model");
+const Product = require("../products/models/product.model");
+const Stock = require("../inventory/models/stock.model");
+const {
+  getUnitMaxDecimals,
+  isValidQuantityForUnit,
+} = require("../../utils/quantity");
 const ApiError = require("../../utils/ApiError");
 
 // Check whether MongoDB reports a duplicate key
@@ -12,7 +18,7 @@ const escapeRegex = (value) => {
 // Create unit
 const createUnit = async (req, res, next) => {
   try {
-    const { name, symbol } = req.validated.body;
+    const { name, symbol, maxDecimals } = req.validated.body;
 
     const normalizedName = name.trim().toLowerCase();
     const normalizedSymbol = symbol.trim().toLowerCase();
@@ -31,6 +37,7 @@ const createUnit = async (req, res, next) => {
     const unit = await Unit.create({
       name,
       symbol,
+      ...(maxDecimals !== undefined ? { maxDecimals } : {}),
     });
 
     return res.status(201).json({
@@ -154,6 +161,48 @@ const updateUnit = async (req, res, next) => {
           409,
           "A unit with this name or symbol already exists.",
         );
+      }
+    }
+
+    if (
+      updates.maxDecimals === 0 &&
+      getUnitMaxDecimals(unit) !== 0
+    ) {
+      const productsUsingUnit = await Product.find(
+        { unit: unit._id },
+        { _id: 1, minimumStockLevel: 1 },
+      ).lean();
+
+      const hasFractionalMinStock = productsUsingUnit.some(
+        (p) =>
+          !isValidQuantityForUnit(p.minimumStockLevel ?? 0, 0, {
+            allowZero: true,
+          }),
+      );
+
+      if (hasFractionalMinStock) {
+        throw new ApiError(
+          409,
+          "Cannot set maxDecimals to 0 while products using this unit have fractional minimumStockLevel.",
+        );
+      }
+
+      if (productsUsingUnit.length > 0) {
+        const stocks = await Stock.find(
+          { product: { $in: productsUsingUnit.map((p) => p._id) } },
+          { quantity: 1 },
+        ).lean();
+
+        const hasFractionalStock = stocks.some(
+          (s) => !isValidQuantityForUnit(s.quantity, 0, { allowZero: true }),
+        );
+
+        if (hasFractionalStock) {
+          throw new ApiError(
+            409,
+            "Cannot set maxDecimals to 0 while stock balances for this unit have fractional quantities.",
+          );
+        }
       }
     }
 

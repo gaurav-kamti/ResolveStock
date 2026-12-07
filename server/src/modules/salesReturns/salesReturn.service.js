@@ -5,6 +5,7 @@ const PartyLedger = require("../parties/models/partyLedger.model");
 
 const Sale = require("../sales/models/sale.model");
 const StockMovement = require("../inventory/models/stockMovement.model");
+const Unit = require("../units/models/unit.model");
 
 const SalesReturn = require("./models/salesReturn.model");
 const SalesReturnCounter = require("./models/salesReturnCounter.model");
@@ -23,6 +24,8 @@ const {
   fromMicroUnits,
   isValidNewQuantity,
   isValidInternalQuantity,
+  isValidQuantityForUnit,
+  getUnitMaxDecimals,
 } = require("../../utils/quantity");
 
 const ApiError = require("../../utils/ApiError");
@@ -176,6 +179,7 @@ const buildReturnItems = ({
   requestedItems,
   returnedTotals,
   originalSaleCosts,
+  unitsById = new Map(),
 }) => {
   const saleItemsMap = new Map(
     sale.items.map((item) => [item._id.toString(), item]),
@@ -227,14 +231,24 @@ const buildReturnItems = ({
       toMicroUnits(requestedItem.quantity),
     );
 
+    const unitDoc =
+      unitsById.get(originalItem.unit?.toString()) ||
+      { symbol: originalItem.unitSymbol };
+
     const isExactLegacyRemainder =
       cmpQty(returnQuantity, remainingQuantity) === 0 &&
-      !isValidNewQuantity(remainingQuantity);
+      !isValidQuantityForUnit(remainingQuantity, unitDoc);
 
-    if (!isValidNewQuantity(returnQuantity) && !isExactLegacyRemainder) {
+    if (
+      !isValidQuantityForUnit(returnQuantity, unitDoc) &&
+      !isExactLegacyRemainder
+    ) {
+      const maxDecimals = getUnitMaxDecimals(unitDoc);
       throw new ApiError(
         400,
-        `Quantity cannot have more than 2 decimal places for ${originalItem.productName}.`,
+        maxDecimals === 0
+          ? `Quantity must be a whole number for unit "${unitDoc.symbol || originalItem.unitSymbol || "pcs"}" (${originalItem.productName}).`
+          : `Quantity cannot have more than ${maxDecimals} decimal places for ${originalItem.productName}.`,
       );
     }
 
@@ -427,8 +441,16 @@ const createSalesReturn = async ({
 
       const returnedTotals = getReturnedItemTotals(previousReturns);
 
-      // Retrieve the original sale stock costs.
+      // Retrieve the original sale stock costs and unit rules.
       const originalSaleCosts = await getOriginalSaleCosts(sale._id, session);
+      const unitIds = [
+        ...new Set(sale.items.map((item) => item.unit).filter(Boolean)),
+      ];
+      const unitDocs = await Unit.find({ _id: { $in: unitIds } })
+        .select("name symbol normalizedSymbol maxDecimals")
+        .session(session)
+        .lean();
+      const unitsById = new Map(unitDocs.map((u) => [u._id.toString(), u]));
 
       // Build return item snapshots.
       const returnItems = buildReturnItems({
@@ -436,6 +458,7 @@ const createSalesReturn = async ({
         requestedItems: items,
         returnedTotals,
         originalSaleCosts,
+        unitsById,
       });
 
       // Calculate return totals using allocated item snapshots.

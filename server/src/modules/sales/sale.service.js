@@ -12,7 +12,12 @@ const Voucher = require("../vouchers/models/voucher.model");
 const BusinessSettings = require("../settings/models/businessSettings.model");
 
 const { getIndiaStateByCode } = require("../../utils/indiaStates");
-const { addQty, cmpQty, isValidNewQuantity } = require("../../utils/quantity");
+const {
+  addQty,
+  cmpQty,
+  isValidNewQuantity,
+  assertValidQuantityForUnit,
+} = require("../../utils/quantity");
 
 const ApiError = require("../../utils/ApiError");
 
@@ -156,7 +161,7 @@ const createSale = async ({
           .populate({
             path: "unit",
             match: { isActive: true },
-            select: "name symbol",
+            select: "name symbol normalizedSymbol maxDecimals",
           })
           .session(session);
 
@@ -173,6 +178,10 @@ const createSale = async ({
             `The unit for product "${product.name}" is missing or inactive.`,
           );
         }
+
+        assertValidQuantityForUnit(item.quantity, product.unit, {
+          label: "Quantity",
+        });
 
         const unitPrice = item.unitPrice ?? product.sellingPrice;
 

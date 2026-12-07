@@ -4,6 +4,7 @@ const Purchase = require("../purchases/models/purchase.model");
 const Party = require("../parties/models/party.model");
 const PartyLedger = require("../parties/models/partyLedger.model");
 const Voucher = require("../vouchers/models/voucher.model");
+const Unit = require("../units/models/unit.model");
 
 const PurchaseReturn = require("./models/purchaseReturn.model");
 const PurchaseReturnCounter = require("./models/purchaseReturnCounter.model");
@@ -17,6 +18,8 @@ const {
   fromMicroUnits,
   isValidNewQuantity,
   isValidInternalQuantity,
+  isValidQuantityForUnit,
+  getUnitMaxDecimals,
 } = require("../../utils/quantity");
 
 const ApiError = require("../../utils/ApiError");
@@ -181,6 +184,15 @@ const createPurchaseReturn = async ({
       }
 
       // 5. Calculate return amounts using original purchase snapshots.
+      const unitIds = [
+        ...new Set(purchase.items.map((item) => item.unit).filter(Boolean)),
+      ];
+      const unitDocs = await Unit.find({ _id: { $in: unitIds } })
+        .select("name symbol normalizedSymbol maxDecimals")
+        .session(session)
+        .lean();
+      const unitsById = new Map(unitDocs.map((u) => [u._id.toString(), u]));
+
       const returnItems = [];
 
       for (const requestedItem of items) {
@@ -233,14 +245,24 @@ const createPurchaseReturn = async ({
           toMicroUnits(requestedItem.quantity),
         );
 
+        const unitDoc =
+          unitsById.get(originalItem.unit?.toString()) ||
+          { symbol: originalItem.unitSymbol };
+
         const isExactLegacyRemainder =
           cmpQty(returnQuantity, remainingQuantity) === 0 &&
-          !isValidNewQuantity(remainingQuantity);
+          !isValidQuantityForUnit(remainingQuantity, unitDoc);
 
-        if (!isValidNewQuantity(returnQuantity) && !isExactLegacyRemainder) {
+        if (
+          !isValidQuantityForUnit(returnQuantity, unitDoc) &&
+          !isExactLegacyRemainder
+        ) {
+          const maxDecimals = getUnitMaxDecimals(unitDoc);
           throw new ApiError(
             400,
-            `Quantity cannot have more than 2 decimal places for ${originalItem.productName}.`,
+            maxDecimals === 0
+              ? `Quantity must be a whole number for unit "${unitDoc.symbol || originalItem.unitSymbol || "pcs"}" (${originalItem.productName}).`
+              : `Quantity cannot have more than ${maxDecimals} decimal places for ${originalItem.productName}.`,
           );
         }
 

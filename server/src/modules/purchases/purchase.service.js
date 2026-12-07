@@ -9,7 +9,10 @@ const PurchaseReturn = require("../purchaseReturns/models/purchaseReturn.model")
 const Voucher = require("../vouchers/models/voucher.model");
 
 const { createStockMovement } = require("../inventory/inventory.service");
-const { isValidNewQuantity } = require("../../utils/quantity");
+const {
+  isValidNewQuantity,
+  assertValidQuantityForUnit,
+} = require("../../utils/quantity");
 
 const ApiError = require("../../utils/ApiError");
 
@@ -96,7 +99,7 @@ const createPurchase = async ({
           .populate({
             path: "unit",
             match: { isActive: true },
-            select: "name symbol",
+            select: "name symbol normalizedSymbol maxDecimals",
           })
           .session(session);
 
@@ -113,6 +116,10 @@ const createPurchase = async ({
             `The unit for product "${product.name}" is missing or inactive.`,
           );
         }
+
+        assertValidQuantityForUnit(item.quantity, product.unit, {
+          label: "Quantity",
+        });
 
         // Calculate item subtotal and discount.
         const itemSubtotal = roundMoney(item.quantity * item.unitPrice);

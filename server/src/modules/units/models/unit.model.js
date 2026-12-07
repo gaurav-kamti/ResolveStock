@@ -28,6 +28,14 @@ const unitSchema = new mongoose.Schema(
       required: true,
     },
 
+    maxDecimals: {
+      type: Number,
+      enum: {
+        values: [0, 2],
+        message: "maxDecimals must be 0 or 2",
+      },
+    },
+
     isActive: {
       type: Boolean,
       default: true,
@@ -46,6 +54,10 @@ unitSchema.pre("validate", function () {
 
   if (this.symbol) {
     this.normalizedSymbol = this.symbol.trim().toLowerCase();
+  }
+
+  if (this.maxDecimals === undefined || this.maxDecimals === null) {
+    this.maxDecimals = this.normalizedSymbol === "pcs" ? 0 : 2;
   }
 });
 

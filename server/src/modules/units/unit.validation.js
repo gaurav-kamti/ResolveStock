@@ -17,6 +17,12 @@ const createUnitSchema = z.object({
       .trim()
       .min(1, "Unit symbol is required")
       .max(10, "Unit symbol cannot exceed 10 characters"),
+
+    maxDecimals: z
+      .union([z.literal(0), z.literal(2)], {
+        message: "maxDecimals must be 0 or 2",
+      })
+      .optional(),
   }),
 
   params: z.object({}),
@@ -39,6 +45,12 @@ const updateUnitSchema = z.object({
         .trim()
         .min(1, "Unit symbol is required")
         .max(10, "Unit symbol cannot exceed 10 characters")
+        .optional(),
+
+      maxDecimals: z
+        .union([z.literal(0), z.literal(2)], {
+          message: "maxDecimals must be 0 or 2",
+        })
         .optional(),
 
       isActive: z.boolean().optional(),

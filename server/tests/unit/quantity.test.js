@@ -9,6 +9,9 @@ const {
   fromMicroUnits,
   isValidInternalQuantity,
   isValidNewQuantity,
+  getUnitMaxDecimals,
+  isValidQuantityForUnit,
+  assertValidQuantityForUnit,
   addQty,
   subQty,
   cmpQty,
@@ -223,6 +226,37 @@ describe("quantity utility", () => {
       expect(legacyReturnQuantitySchema.safeParse(0.234567).success).toBe(true);
       expect(legacyReturnQuantitySchema.safeParse(0.1234567).success).toBe(false);
       expect(legacyReturnQuantitySchema.safeParse(0).success).toBe(false);
+    });
+  });
+
+  describe("unit-aware helpers", () => {
+    test("getUnitMaxDecimals resolves pcs to 0 and others to 2", () => {
+      expect(getUnitMaxDecimals({ normalizedSymbol: "pcs" })).toBe(0);
+      expect(getUnitMaxDecimals({ symbol: "PCS" })).toBe(0);
+      expect(getUnitMaxDecimals({ symbol: "kg" })).toBe(2);
+      expect(getUnitMaxDecimals({ symbol: "pcs", maxDecimals: 2 })).toBe(2);
+      expect(getUnitMaxDecimals({ symbol: "box", maxDecimals: 0 })).toBe(0);
+    });
+
+    test("isValidQuantityForUnit enforces whole numbers for pcs (0) and 2 decimals for kg (2)", () => {
+      const pcs = { symbol: "pcs", maxDecimals: 0 };
+      const kg = { symbol: "kg", maxDecimals: 2 };
+
+      expect(isValidQuantityForUnit(1, pcs)).toBe(true);
+      expect(isValidQuantityForUnit(1.5, pcs)).toBe(false);
+      expect(isValidQuantityForUnit(0, pcs, { allowZero: true })).toBe(true);
+
+      expect(isValidQuantityForUnit(1.25, kg)).toBe(true);
+      expect(isValidQuantityForUnit(1.234, kg)).toBe(false);
+    });
+
+    test("assertValidQuantityForUnit throws 400 ApiError on invalid unit precision", () => {
+      expect(() =>
+        assertValidQuantityForUnit(1.5, { symbol: "pcs", maxDecimals: 0 }),
+      ).toThrow(/whole number/i);
+      expect(() =>
+        assertValidQuantityForUnit(1.234, { symbol: "kg", maxDecimals: 2 }),
+      ).toThrow(/2 decimal places/i);
     });
   });
 });

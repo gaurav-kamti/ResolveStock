@@ -151,6 +151,74 @@ const isValidNewQuantity = (value, { allowZero = false } = {}) => {
 };
 
 /**
+ * Resolve the allowed input decimal places (0 or 2) for a Unit document.
+ * Falls back to symbol check so pre-existing Unit records without maxDecimals
+ * still treat "pcs" as 0 decimals and all other units as 2 decimals.
+ */
+const getUnitMaxDecimals = (unit) => {
+  if (unit && (unit.maxDecimals === 0 || unit.maxDecimals === 2)) {
+    return unit.maxDecimals;
+  }
+
+  const symbol =
+    unit?.normalizedSymbol ?? unit?.symbol?.trim().toLowerCase() ?? "";
+
+  return symbol === "pcs" ? 0 : QUANTITY_DECIMALS;
+};
+
+/**
+ * Check whether a newly submitted quantity is valid for a specific unit
+ * (whole numbers only when maxDecimals === 0; up to 2 decimals when maxDecimals === 2).
+ */
+const isValidQuantityForUnit = (
+  value,
+  unitOrMaxDecimals,
+  { allowZero = false } = {},
+) => {
+  if (!isValidNewQuantity(value, { allowZero })) {
+    return false;
+  }
+
+  const maxDecimals =
+    typeof unitOrMaxDecimals === "number"
+      ? unitOrMaxDecimals
+      : getUnitMaxDecimals(unitOrMaxDecimals);
+
+  if (maxDecimals === 0) {
+    return toMicroUnits(value) % INTERNAL_SCALE === 0;
+  }
+
+  return maxDecimals === QUANTITY_DECIMALS;
+};
+
+/**
+ * Assert that a newly submitted quantity satisfies the unit's decimal rule,
+ * throwing ApiError(400) if invalid.
+ */
+const assertValidQuantityForUnit = (
+  value,
+  unit,
+  { allowZero = false, label = "Quantity" } = {},
+) => {
+  const maxDecimals = getUnitMaxDecimals(unit);
+
+  if (!isValidQuantityForUnit(value, maxDecimals, { allowZero })) {
+    if (maxDecimals === 0) {
+      const unitLabel = unit?.symbol || unit?.name || "pcs";
+      throw new ApiError(
+        400,
+        `${label} must be a whole number for unit "${unitLabel}".`,
+      );
+    }
+
+    throw new ApiError(
+      400,
+      `${label} cannot have more than ${maxDecimals} decimal places.`,
+    );
+  }
+};
+
+/**
  * Add two quantities in exact micro-units, validating both inputs and the result.
  * Returns a canonical number via fromMicroUnits().
  */
@@ -279,6 +347,9 @@ module.exports = {
   fromMicroUnits,
   isValidInternalQuantity,
   isValidNewQuantity,
+  getUnitMaxDecimals,
+  isValidQuantityForUnit,
+  assertValidQuantityForUnit,
   addQty,
   subQty,
   cmpQty,

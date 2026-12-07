@@ -1,6 +1,13 @@
 const Product = require("./models/product.model");
 const Category = require("../categories/models/category.model");
 const Unit = require("../units/models/unit.model");
+const Stock = require("../inventory/models/stock.model");
+
+const {
+  getUnitMaxDecimals,
+  isValidQuantityForUnit,
+  assertValidQuantityForUnit,
+} = require("../../utils/quantity");
 
 const ApiError = require("../../utils/ApiError");
 
@@ -35,6 +42,8 @@ const validateReferences = async (categoryId, unitId) => {
   if (!unit) {
     throw new ApiError(400, "Unit not found or inactive.");
   }
+
+  return { category, unit };
 };
 
 // Check for duplicate SKU
@@ -68,7 +77,15 @@ const createProduct = async (req, res, next) => {
   try {
     const productData = req.validated.body;
 
-    await validateReferences(productData.category, productData.unit);
+    const { unit } = await validateReferences(
+      productData.category,
+      productData.unit,
+    );
+
+    assertValidQuantityForUnit(productData.minimumStockLevel ?? 0, unit, {
+      allowZero: true,
+      label: "Minimum stock level",
+    });
 
     await checkDuplicateSku(productData.sku);
 
@@ -188,12 +205,46 @@ const updateProduct = async (req, res, next) => {
       await checkDuplicateSku(updates.sku, id);
     }
 
+    let targetUnit = null;
+
     // Validate category and unit only when supplied
     if (updates.category || updates.unit) {
-      await validateReferences(
+      const refs = await validateReferences(
         updates.category || product.category,
         updates.unit || product.unit,
       );
+      targetUnit = refs.unit;
+    } else if (updates.minimumStockLevel !== undefined) {
+      targetUnit = await Unit.findById(product.unit);
+    }
+
+    if (targetUnit) {
+      if (
+        updates.unit &&
+        updates.unit.toString() !== product.unit.toString() &&
+        getUnitMaxDecimals(targetUnit) === 0
+      ) {
+        const stock = await Stock.findOne({ product: product._id }).lean();
+        if (
+          stock &&
+          !isValidQuantityForUnit(stock.quantity, 0, { allowZero: true })
+        ) {
+          throw new ApiError(
+            409,
+            "Cannot change product unit to whole-number unit while stock balance has fractional quantity.",
+          );
+        }
+      }
+
+      const nextMinStock =
+        updates.minimumStockLevel !== undefined
+          ? updates.minimumStockLevel
+          : product.minimumStockLevel;
+
+      assertValidQuantityForUnit(nextMinStock ?? 0, targetUnit, {
+        allowZero: true,
+        label: "Minimum stock level",
+      });
     }
 
     Object.assign(product, updates);
