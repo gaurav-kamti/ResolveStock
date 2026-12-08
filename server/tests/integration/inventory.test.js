@@ -152,4 +152,50 @@ describe("Inventory service integration tests (Phase 6)", () => {
     expect(await StockMovement.countDocuments({})).toBe(0);
     expect(await Stock.countDocuments({})).toBe(0);
   });
+
+  test("clamps negligible IEEE-754 negative remainingValue on purchase_cancel (0.3 @ 0.01 + 1 @ 0)", async () => {
+    await createStockMovement({
+      productId: product._id,
+      type: "purchase",
+      quantity: 0.3,
+      unitCost: 0.01,
+      performedBy: user._id,
+    });
+    await createStockMovement({
+      productId: product._id,
+      type: "purchase",
+      quantity: 1,
+      unitCost: 0,
+      performedBy: user._id,
+    });
+
+    const { stock } = await createStockMovement({
+      productId: product._id,
+      type: "purchase_cancel",
+      quantity: 0.3,
+      unitCost: 0.01,
+      performedBy: user._id,
+    });
+
+    expect(stock.quantity).toBe(1);
+    expect(stock.averageCost).toBe(0);
+  });
+
+  test("rejects materially negative remainingValue on purchase_cancel with 409", async () => {
+    await Stock.create({
+      product: product._id,
+      quantity: 2,
+      averageCost: 10,
+    });
+
+    await expect(
+      createStockMovement({
+        productId: product._id,
+        type: "purchase_cancel",
+        quantity: 1,
+        unitCost: 25,
+        performedBy: user._id,
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+  });
 });

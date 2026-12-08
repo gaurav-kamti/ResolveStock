@@ -227,13 +227,11 @@ const buildReturnItems = ({
       );
     }
 
-    const returnQuantity = fromMicroUnits(
-      toMicroUnits(requestedItem.quantity),
-    );
+    const returnQuantity = fromMicroUnits(toMicroUnits(requestedItem.quantity));
 
-    const unitDoc =
-      unitsById.get(originalItem.unit?.toString()) ||
-      { symbol: originalItem.unitSymbol };
+    const unitDoc = unitsById.get(originalItem.unit?.toString()) || {
+      symbol: originalItem.unitSymbol,
+    };
 
     const isExactLegacyRemainder =
       cmpQty(returnQuantity, remainingQuantity) === 0 &&
@@ -830,12 +828,84 @@ const cancelSalesReturn = async ({ salesReturnId, reason, cancelledBy }) => {
         }
       }
 
-      // Remove the returned stock again.
+      // Group returned quantities by product.
+      const returnedProducts = new Map();
+
+      for (const item of salesReturn.items) {
+        const productId = item.product.toString();
+
+        const currentQuantity = returnedProducts.get(productId) || 0;
+
+        returnedProducts.set(productId, addQty(currentQuantity, item.quantity));
+      }
+
+      // Verify the original return movements and prevent unsafe cancellation.
+      for (const [productId, returnedQuantity] of returnedProducts) {
+        const originalMovements = await StockMovement.find({
+          product: productId,
+          type: "sales_return",
+          direction: "in",
+          referenceType: "sales_return",
+          referenceId: salesReturn._id,
+        })
+          .sort({ createdAt: 1, _id: 1 })
+          .session(session)
+          .lean();
+
+        if (originalMovements.length === 0) {
+          throw new ApiError(
+            409,
+            `Original stock movement not found for product ${productId}.`,
+          );
+        }
+
+        const originalQuantity = originalMovements.reduce(
+          (total, movement) => addQty(total, movement.quantity),
+          0,
+        );
+
+        if (cmpQty(originalQuantity, returnedQuantity) !== 0) {
+          throw new ApiError(
+            409,
+            `Original stock movement quantity does not match Sales Return for product ${productId}.`,
+          );
+        }
+
+        const latestOriginalMovement =
+          originalMovements[originalMovements.length - 1];
+
+        const subsequentOutgoingMovement = await StockMovement.findOne({
+          product: productId,
+          direction: "out",
+          type: { $ne: "sales_return_cancel" },
+          $or: [
+            {
+              createdAt: { $gt: latestOriginalMovement.createdAt },
+            },
+            {
+              createdAt: latestOriginalMovement.createdAt,
+              _id: { $gt: latestOriginalMovement._id },
+            },
+          ],
+        })
+          .session(session)
+          .lean();
+
+        if (subsequentOutgoingMovement) {
+          throw new ApiError(
+            409,
+            `Sales Return cannot be cancelled because later stock has been issued or adjusted for product ${productId}.`,
+          );
+        }
+      }
+
+      // Remove the returned stock again using its original cost.
       for (const item of salesReturn.items) {
         await createStockMovement({
           productId: item.product,
           type: "sales_return_cancel",
           quantity: item.quantity,
+          unitCost: item.stockUnitCost,
           note: `Cancellation of Sales Return ${salesReturn.returnNumber}.`,
           performedBy: cancelledBy,
           referenceId: salesReturn._id,

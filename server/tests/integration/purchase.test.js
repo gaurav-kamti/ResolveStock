@@ -125,4 +125,30 @@ describe("Purchase service integration tests (Phase 6)", () => {
     expect(await StockMovement.countDocuments({})).toBe(0);
     await Party.findByIdAndUpdate(supplier._id, { isActive: true });
   });
+
+  test("cancels multi-line same-product fractional purchase (0.1 + 0.2) accurately", async () => {
+    const p = await createPurchase({
+      supplierId: supplier._id,
+      taxType: "not_applicable",
+      items: [
+        { product: product._id, quantity: 0.1, unitPrice: 40 },
+        { product: product._id, quantity: 0.2, unitPrice: 70 },
+      ],
+      createdBy: user._id,
+    });
+    await receivePurchase({ purchaseId: p._id, performedBy: user._id });
+
+    const stockBefore = await Stock.findOne({ product: product._id });
+    expect(stockBefore.quantity).toBe(0.3);
+
+    const cancelled = await cancelPurchase({
+      purchaseId: p._id,
+      reason: "Multi-line fractional cancel",
+      performedBy: user._id,
+    });
+
+    expect(cancelled.status).toBe("cancelled");
+    expect((await Stock.findOne({ product: product._id })).quantity).toBe(0);
+    expect((await Party.findById(supplier._id)).payableBalance).toBe(0);
+  });
 });

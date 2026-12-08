@@ -133,8 +133,47 @@ const performStockMovement = async ({
       );
     }
 
-    movementCost = stock.averageCost;
-    stock.quantity = subQty(stock.quantity, quantity);
+    if (type === "purchase_cancel" || type === "sales_return_cancel") {
+      // A purchase cancellation must reverse the original purchase cost.
+      if (!Number.isFinite(unitCost) || unitCost < 0) {
+        throw new ApiError(
+          400,
+          "A valid original unit cost is required to cancel a purchase.",
+        );
+      }
+
+      const remainingQty = subQty(stock.quantity, quantity);
+
+      if (remainingQty > 0) {
+        const currentValue = stock.quantity * stock.averageCost;
+        const reversedValue = quantity * unitCost;
+        const rawRemainingValue = currentValue - reversedValue;
+        const valueTolerance =
+          Math.max(currentValue, reversedValue, 1) * Number.EPSILON * 16;
+        const remainingValue =
+          rawRemainingValue < 0 && rawRemainingValue >= -valueTolerance
+            ? 0
+            : rawRemainingValue;
+        const newAverageCost = remainingValue / remainingQty;
+
+        if (!Number.isFinite(newAverageCost) || newAverageCost < 0) {
+          throw new ApiError(
+            409,
+            "Purchase cancellation would result in an invalid inventory value.",
+          );
+        }
+
+        stock.averageCost = newAverageCost;
+      }
+
+      // Preserve the existing averageCost convention when stock reaches zero.
+      stock.quantity = remainingQty;
+      movementCost = unitCost;
+    } else {
+      // Normal outgoing movements continue using the current average cost.
+      movementCost = stock.averageCost;
+      stock.quantity = subQty(stock.quantity, quantity);
+    }
   }
 
   // Save the updated stock balance.

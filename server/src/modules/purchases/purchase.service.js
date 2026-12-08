@@ -7,9 +7,12 @@ const Purchase = require("./models/purchase.model");
 const PurchaseCounter = require("./models/purchaseCounter.model");
 const PurchaseReturn = require("../purchaseReturns/models/purchaseReturn.model");
 const Voucher = require("../vouchers/models/voucher.model");
+const StockMovement = require("../inventory/models/stockMovement.model");
 
 const { createStockMovement } = require("../inventory/inventory.service");
 const {
+  addQty,
+  cmpQty,
   isValidNewQuantity,
   assertValidQuantityForUnit,
 } = require("../../utils/quantity");
@@ -633,12 +636,110 @@ const cancelPurchase = async ({ purchaseId, reason = "", performedBy }) => {
           );
         }
 
-        // Reverse each item's stock movement.
+        // Reverse stock using the original purchase movement costs.
+        const groupedItems = new Map();
+
         for (const item of purchase.items) {
-          await createStockMovement({
-            productId: item.product,
+          const productId = item.product.toString();
+
+          const existing = groupedItems.get(productId);
+
+          if (existing) {
+            existing.quantity = addQty(existing.quantity, item.quantity);
+          } else {
+            groupedItems.set(productId, {
+              productId: item.product,
+              quantity: item.quantity,
+            });
+          }
+        }
+
+        for (const [productId, item] of groupedItems) {
+          // Prevent duplicate cancellation movements for this purchase/product.
+          const existingCancellation = await StockMovement.findOne({
+            product: item.productId,
             type: "purchase_cancel",
-            quantity: item.quantity,
+            referenceType: "purchase_cancel",
+            referenceId: purchase._id,
+          }).session(session);
+
+          if (existingCancellation) {
+            throw new ApiError(
+              409,
+              "A stock cancellation movement already exists for this purchase.",
+            );
+          }
+
+          // Retrieve every original purchase movement for this product.
+          const originalMovements = await StockMovement.find({
+            product: item.productId,
+            type: "purchase",
+            direction: "in",
+            referenceType: "purchase",
+            referenceId: purchase._id,
+          })
+            .sort({ createdAt: 1, _id: 1 })
+            .session(session)
+            .lean();
+
+          if (originalMovements.length === 0) {
+            throw new ApiError(
+              409,
+              `Original stock movement not found for product ${productId}.`,
+            );
+          }
+
+          const originalQuantity = originalMovements.reduce(
+            (total, movement) => addQty(total, movement.quantity),
+            0,
+          );
+
+          const originalValue = originalMovements.reduce(
+            (total, movement) => total + movement.quantity * movement.unitCost,
+            0,
+          );
+
+          if (cmpQty(originalQuantity, item.quantity) !== 0) {
+            throw new ApiError(
+              409,
+              `Original stock movement quantity does not match purchase quantity for product ${productId}.`,
+            );
+          }
+
+          const latestOriginalMovement =
+            originalMovements[originalMovements.length - 1];
+
+          // Check subsequent stock movements for unsafe outgoing activity.
+          const subsequentOutgoingMovement = await StockMovement.findOne({
+            product: item.productId,
+            direction: "out",
+            type: { $ne: "purchase_cancel" },
+            $or: [
+              {
+                createdAt: { $gt: latestOriginalMovement.createdAt },
+              },
+              {
+                createdAt: latestOriginalMovement.createdAt,
+                _id: { $gt: latestOriginalMovement._id },
+              },
+            ],
+          })
+            .session(session)
+            .lean();
+
+          if (subsequentOutgoingMovement) {
+            throw new ApiError(
+              409,
+              `Purchase cannot be cancelled because later stock has been issued or adjusted for product ${productId}.`,
+            );
+          }
+
+          // Reverse the original quantity and weighted original cost.
+          await createStockMovement({
+            productId: item.productId,
+            type: "purchase_cancel",
+            quantity: originalQuantity,
+            unitCost: originalValue / originalQuantity,
             note: `Purchase cancelled: ${purchase.purchaseNumber}`,
             performedBy,
             referenceId: purchase._id,

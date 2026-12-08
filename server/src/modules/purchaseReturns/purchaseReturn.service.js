@@ -249,14 +249,7 @@ const createPurchaseReturn = async ({
           unitsById.get(originalItem.unit?.toString()) ||
           { symbol: originalItem.unitSymbol };
 
-        const isExactLegacyRemainder =
-          cmpQty(returnQuantity, remainingQuantity) === 0 &&
-          !isValidQuantityForUnit(remainingQuantity, unitDoc);
-
-        if (
-          !isValidQuantityForUnit(returnQuantity, unitDoc) &&
-          !isExactLegacyRemainder
-        ) {
+        if (!isValidQuantityForUnit(returnQuantity, unitDoc)) {
           const maxDecimals = getUnitMaxDecimals(unitDoc);
           throw new ApiError(
             400,
@@ -535,7 +528,9 @@ const createPurchaseReturn = async ({
       await purchaseReturn.save({ session });
 
       // 13. Update supplier balances.
-      if (supplier.payableBalance < payableReduction - 0.01) {
+      const availablePayable = roundMoney(supplier.payableBalance);
+
+      if (availablePayable < payableReduction) {
         throw new ApiError(
           409,
           "Supplier payable balance is insufficient for this purchase return.",
@@ -544,7 +539,7 @@ const createPurchaseReturn = async ({
 
       if (payableReduction > 0) {
         supplier.payableBalance = roundMoney(
-          supplier.payableBalance - payableReduction,
+          availablePayable - payableReduction,
         );
       }
 
@@ -731,7 +726,9 @@ const cancelPurchaseReturn = async ({ returnId, reason, performedBy }) => {
       }
 
       // A supplier credit must still exist before it can be reversed.
-      if (supplier.receivableBalance < purchaseReturn.supplierCredit - 0.01) {
+      const availableCredit = roundMoney(supplier.receivableBalance);
+
+      if (availableCredit < purchaseReturn.supplierCredit) {
         throw new ApiError(
           409,
           "Supplier credit has already been used or adjusted. This Purchase Return cannot be cancelled.",
@@ -744,7 +741,7 @@ const cancelPurchaseReturn = async ({ returnId, reason, performedBy }) => {
       );
 
       supplier.receivableBalance = roundMoney(
-        supplier.receivableBalance - purchaseReturn.supplierCredit,
+        availableCredit - purchaseReturn.supplierCredit,
       );
 
       await supplier.save({ session });

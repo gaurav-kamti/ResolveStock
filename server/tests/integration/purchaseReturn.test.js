@@ -10,6 +10,7 @@ const Stock = require("../../src/modules/inventory/models/stock.model");
 const StockMovement = require("../../src/modules/inventory/models/stockMovement.model");
 const Purchase = require("../../src/modules/purchases/models/purchase.model");
 const PurchaseReturn = require("../../src/modules/purchaseReturns/models/purchaseReturn.model");
+const Voucher = require("../../src/modules/vouchers/models/voucher.model");
 
 const {
   createPurchase,
@@ -19,6 +20,9 @@ const {
   createPurchaseReturn,
   cancelPurchaseReturn,
 } = require("../../src/modules/purchaseReturns/purchaseReturn.service");
+const {
+  createPaymentVoucher,
+} = require("../../src/modules/vouchers/voucher.service");
 
 describe("Purchase Return service integration tests (Phase 6)", () => {
   let replSet;
@@ -67,6 +71,7 @@ describe("Purchase Return service integration tests (Phase 6)", () => {
       StockMovement.deleteMany({}),
       Purchase.deleteMany({}),
       PurchaseReturn.deleteMany({}),
+      Voucher.deleteMany({}),
     ]);
     await Party.findByIdAndUpdate(supplier._id, {
       payableBalance: 0,
@@ -177,6 +182,77 @@ describe("Purchase Return service integration tests (Phase 6)", () => {
     expect((await Stock.findOne({ product: product._id })).quantity).toBe(4);
   });
 
+  test("rejects sequential duplicate cancellation without restoring stock twice", async () => {
+    const purchase = await seedReceivedPurchase(4, 100);
+
+    const pr = await createPurchaseReturn({
+      purchaseId: purchase._id,
+      items: [{ purchaseItemId: purchase.items[0]._id, quantity: 1.5 }],
+      performedBy: user._id,
+    });
+
+    await cancelPurchaseReturn({
+      returnId: pr._id,
+      reason: "First cancellation",
+      performedBy: user._id,
+    });
+
+    await expect(
+      cancelPurchaseReturn({
+        returnId: pr._id,
+        reason: "Duplicate cancellation",
+        performedBy: user._id,
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    expect(
+      await StockMovement.countDocuments({
+        type: "purchase_return_cancel",
+        referenceId: pr._id,
+      }),
+    ).toBe(1);
+
+    expect((await Stock.findOne({ product: product._id })).quantity).toBe(4);
+  });
+
+  test("concurrent cancellation restores stock only once", async () => {
+    const purchase = await seedReceivedPurchase(4, 100);
+
+    const pr = await createPurchaseReturn({
+      purchaseId: purchase._id,
+      items: [{ purchaseItemId: purchase.items[0]._id, quantity: 1.5 }],
+      performedBy: user._id,
+    });
+
+    const results = await Promise.allSettled([
+      cancelPurchaseReturn({
+        returnId: pr._id,
+        reason: "Concurrent cancellation A",
+        performedBy: user._id,
+      }),
+      cancelPurchaseReturn({
+        returnId: pr._id,
+        reason: "Concurrent cancellation B",
+        performedBy: user._id,
+      }),
+    ]);
+
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((r) => r.status === "rejected")).toHaveLength(1);
+
+    expect(
+      await StockMovement.countDocuments({
+        type: "purchase_return_cancel",
+        referenceId: pr._id,
+      }),
+    ).toBe(1);
+
+    expect((await Stock.findOne({ product: product._id })).quantity).toBe(4);
+
+    const finalReturn = await PurchaseReturn.findById(pr._id);
+    expect(finalReturn.status).toBe("cancelled");
+  });
+
   test("transaction rollback leaves no PurchaseReturn or StockMovement on failure", async () => {
     const purchase = await seedReceivedPurchase(2, 100);
     // Reduce stock below return quantity so createStockMovement fails mid-transaction
@@ -186,6 +262,142 @@ describe("Purchase Return service integration tests (Phase 6)", () => {
       createPurchaseReturn({
         purchaseId: purchase._id,
         items: [{ purchaseItemId: purchase.items[0]._id, quantity: 1 }],
+        performedBy: user._id,
+      }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+
+    expect(await PurchaseReturn.countDocuments({})).toBe(0);
+    expect(
+      await StockMovement.countDocuments({ type: "purchase_return" }),
+    ).toBe(0);
+  });
+
+  test("exact available payable balance and supplier credit succeed without underflow", async () => {
+    const p1 = await seedReceivedPurchase(1, 100);
+    const pr1 = await createPurchaseReturn({
+      purchaseId: p1._id,
+      items: [{ purchaseItemId: p1.items[0]._id, quantity: 1 }],
+      performedBy: user._id,
+    });
+
+    expect(pr1.payableReduction).toBe(100);
+    expect(pr1.supplierCredit).toBe(0);
+    expect((await Party.findById(supplier._id)).payableBalance).toBe(0);
+
+    const p2 = await seedReceivedPurchase(1, 100);
+    await createPaymentVoucher({
+      partyId: supplier._id,
+      amount: 100,
+      paymentMethod: "cash",
+      allocationMode: "against_bill",
+      allocations: [
+        {
+          documentType: "purchase",
+          documentId: p2._id,
+          allocatedAmount: 100,
+        },
+      ],
+      createdBy: user._id,
+    });
+
+    const pr2 = await createPurchaseReturn({
+      purchaseId: p2._id,
+      items: [{ purchaseItemId: p2.items[0]._id, quantity: 1 }],
+      performedBy: user._id,
+    });
+
+    expect(pr2.payableReduction).toBe(0);
+    expect(pr2.supplierCredit).toBe(100);
+    expect((await Party.findById(supplier._id)).receivableBalance).toBe(100);
+
+    const cancelled = await cancelPurchaseReturn({
+      returnId: pr2._id,
+      reason: "Supplier credit reversal test",
+      performedBy: user._id,
+    });
+
+    expect(cancelled.status).toBe("cancelled");
+    expect((await Party.findById(supplier._id)).receivableBalance).toBe(0);
+    expect((await Stock.findOne({ product: product._id })).quantity).toBe(1);
+  });
+
+  test("payable balance short by ₹0.01 rejects purchase return with 409 and rolls back", async () => {
+    const purchase = await seedReceivedPurchase(1, 100);
+    await Party.findByIdAndUpdate(supplier._id, { payableBalance: 99.99 });
+
+    await expect(
+      createPurchaseReturn({
+        purchaseId: purchase._id,
+        items: [{ purchaseItemId: purchase.items[0]._id, quantity: 1 }],
+        performedBy: user._id,
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    expect((await Party.findById(supplier._id)).payableBalance).toBe(99.99);
+    expect((await Stock.findOne({ product: product._id })).quantity).toBe(1);
+    expect(await PurchaseReturn.countDocuments({})).toBe(0);
+    expect(
+      await StockMovement.countDocuments({ type: "purchase_return" }),
+    ).toBe(0);
+  });
+
+  test("insufficient supplier credit (short by ₹0.01) rejects cancellation with 409 and rolls back", async () => {
+    const purchase = await seedReceivedPurchase(1, 100);
+    await createPaymentVoucher({
+      partyId: supplier._id,
+      amount: 100,
+      paymentMethod: "cash",
+      allocationMode: "against_bill",
+      allocations: [
+        {
+          documentType: "purchase",
+          documentId: purchase._id,
+          allocatedAmount: 100,
+        },
+      ],
+      createdBy: user._id,
+    });
+
+    const pr = await createPurchaseReturn({
+      purchaseId: purchase._id,
+      items: [{ purchaseItemId: purchase.items[0]._id, quantity: 1 }],
+      performedBy: user._id,
+    });
+
+    expect(pr.supplierCredit).toBe(100);
+    await Party.findByIdAndUpdate(supplier._id, { receivableBalance: 99.99 });
+
+    await expect(
+      cancelPurchaseReturn({
+        returnId: pr._id,
+        reason: "Credit already partially consumed",
+        performedBy: user._id,
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    expect((await PurchaseReturn.findById(pr._id)).status).toBe("posted");
+    expect((await Party.findById(supplier._id)).receivableBalance).toBe(99.99);
+    expect((await Stock.findOne({ product: product._id })).quantity).toBe(0);
+    expect(
+      await StockMovement.countDocuments({ type: "purchase_return_cancel" }),
+    ).toBe(0);
+  });
+
+  test("legacy >2-decimal remainder is rejected with 400", async () => {
+    const purchase = await seedReceivedPurchase(1, 100);
+    await Purchase.collection.updateOne(
+      { _id: purchase._id },
+      { $set: { "items.0.quantity": 1.234 } },
+    );
+    await Stock.collection.updateOne(
+      { product: product._id },
+      { $set: { quantity: 1.234 } },
+    );
+
+    await expect(
+      createPurchaseReturn({
+        purchaseId: purchase._id,
+        items: [{ purchaseItemId: purchase.items[0]._id, quantity: 1.234 }],
         performedBy: user._id,
       }),
     ).rejects.toMatchObject({ statusCode: 400 });

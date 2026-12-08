@@ -12,8 +12,10 @@ const Sale = require("../../src/modules/sales/models/sale.model");
 const SalesReturn = require("../../src/modules/salesReturns/models/salesReturn.model");
 
 const {
-  isValidNewQuantity,
-} = require("../../src/utils/quantity");
+  createStockMovement,
+} = require("../../src/modules/inventory/inventory.service");
+
+const { isValidNewQuantity } = require("../../src/utils/quantity");
 const {
   createSalesReturnSchema,
 } = require("../../src/modules/salesReturns/salesReturn.validation");
@@ -195,7 +197,10 @@ describe("Sales Return integration tests (Phase 3)", () => {
       "allows valid preliminary return quantity %p",
       (qty) => {
         const res = createSalesReturnSchema.safeParse({
-          body: { sale: validId, items: [{ saleItemId: validId, quantity: qty }] },
+          body: {
+            sale: validId,
+            items: [{ saleItemId: validId, quantity: qty }],
+          },
           params: {},
           query: {},
         });
@@ -207,7 +212,10 @@ describe("Sales Return integration tests (Phase 3)", () => {
       "rejects invalid return quantity %p",
       (qty) => {
         const res = createSalesReturnSchema.safeParse({
-          body: { sale: validId, items: [{ saleItemId: validId, quantity: qty }] },
+          body: {
+            sale: validId,
+            items: [{ saleItemId: validId, quantity: qty }],
+          },
           params: {},
           query: {},
         });
@@ -235,7 +243,10 @@ describe("Sales Return integration tests (Phase 3)", () => {
     });
 
     test("supports multiple partial returns and rejects over-return", async () => {
-      const sale = await seedCompletedSale({ quantity: 10, stockAfterSale: 20 });
+      const sale = await seedCompletedSale({
+        quantity: 10,
+        stockAfterSale: 20,
+      });
       const saleItem = sale.items[0];
 
       const r1 = await createSalesReturn({
@@ -253,10 +264,9 @@ describe("Sales Return integration tests (Phase 3)", () => {
         saleItem.totalAmount,
         2,
       );
-      expect(r1.items[0].discountAmount + r2.items[0].discountAmount).toBeCloseTo(
-        saleItem.discountAmount,
-        2,
-      );
+      expect(
+        r1.items[0].discountAmount + r2.items[0].discountAmount,
+      ).toBeCloseTo(saleItem.discountAmount, 2);
 
       await expect(
         createSalesReturn({
@@ -268,7 +278,10 @@ describe("Sales Return integration tests (Phase 3)", () => {
     });
 
     test("handles 0.1 + 0.2 + 0.3 repeated partial returns without float drift", async () => {
-      const sale = await seedCompletedSale({ quantity: 0.6, stockAfterSale: 10 });
+      const sale = await seedCompletedSale({
+        quantity: 0.6,
+        stockAfterSale: 10,
+      });
       const saleItem = sale.items[0];
 
       await createSalesReturn({
@@ -303,7 +316,10 @@ describe("Sales Return integration tests (Phase 3)", () => {
     test.each([0.001, 0.125, 0.234567, 0.1234567])(
       "rejects arbitrary >2-decimal return quantity %p on a normal 2-decimal sale with 400",
       async (badQty) => {
-        const sale = await seedCompletedSale({ quantity: 10, stockAfterSale: 20 });
+        const sale = await seedCompletedSale({
+          quantity: 10,
+          stockAfterSale: 20,
+        });
         const saleItem = sale.items[0];
 
         await expect(
@@ -355,7 +371,8 @@ describe("Sales Return integration tests (Phase 3)", () => {
       expect(r2.items[0].quantity).toBe(0.234567);
 
       expect(
-        Math.round((r1.items[0].totalAmount + r2.items[0].totalAmount) * 100) / 100,
+        Math.round((r1.items[0].totalAmount + r2.items[0].totalAmount) * 100) /
+          100,
       ).toBe(saleItem.totalAmount);
 
       const stock = await Stock.findOne({ product: product._id });
@@ -422,6 +439,138 @@ describe("Sales Return integration tests (Phase 3)", () => {
 
       expect(await SalesReturn.countDocuments({})).toBe(0);
       expect(await StockMovement.countDocuments({})).toBe(0);
+    });
+  });
+
+  describe("Stock valuation on cancellation", () => {
+    test("cancelling a sales return reverses its original cost after average cost changes", async () => {
+      // Initial stock after sale: 10 units at average cost ₹80.
+      const sale = await seedCompletedSale({
+        quantity: 2,
+        stockAfterSale: 10,
+      });
+
+      // Return 1 unit at its original sale cost of ₹80.
+      const salesReturn = await createSalesReturn({
+        saleId: sale._id,
+        items: [{ saleItemId: sale.items[0]._id, quantity: 1 }],
+        createdBy: user._id,
+      });
+
+      expect(salesReturn.items[0].stockUnitCost).toBe(80);
+
+      // Receive 1 additional unit at ₹200.
+      await createStockMovement({
+        productId: product._id,
+        type: "purchase",
+        quantity: 1,
+        unitCost: 200,
+        performedBy: user._id,
+      });
+
+      const beforeCancellation = await Stock.findOne({
+        product: product._id,
+      });
+
+      expect(beforeCancellation.quantity).toBe(12);
+      expect(beforeCancellation.averageCost).toBe(90);
+
+      // Cancel the return. It must remove the original ₹80 cost,
+      // not the current average cost of ₹90.
+      await cancelSalesReturn({
+        salesReturnId: salesReturn._id,
+        reason: "Stock valuation regression test",
+        cancelledBy: user._id,
+      });
+
+      const afterCancellation = await Stock.findOne({
+        product: product._id,
+      });
+
+      expect(afterCancellation.quantity).toBe(11);
+      expect(afterCancellation.averageCost).toBeCloseTo(1000 / 11, 8);
+
+      const cancellationMovement = await StockMovement.findOne({
+        product: product._id,
+        type: "sales_return_cancel",
+        referenceId: salesReturn._id,
+      });
+
+      expect(cancellationMovement.unitCost).toBe(80);
+    });
+
+    test("sequential double cancellation rejects with 409 and creates only one cancellation movement", async () => {
+      const sale = await seedCompletedSale({
+        quantity: 2,
+        stockAfterSale: 10,
+      });
+
+      const salesReturn = await createSalesReturn({
+        saleId: sale._id,
+        items: [{ saleItemId: sale.items[0]._id, quantity: 1 }],
+        createdBy: user._id,
+      });
+
+      await cancelSalesReturn({
+        salesReturnId: salesReturn._id,
+        reason: "First cancel",
+        cancelledBy: user._id,
+      });
+
+      await expect(
+        cancelSalesReturn({
+          salesReturnId: salesReturn._id,
+          reason: "Second cancel",
+          cancelledBy: user._id,
+        }),
+      ).rejects.toMatchObject({ statusCode: 409 });
+
+      const cancelMovements = await StockMovement.find({
+        type: "sales_return_cancel",
+        referenceId: salesReturn._id,
+      });
+      expect(cancelMovements).toHaveLength(1);
+    });
+
+    test("concurrent cancellation allows only one winner and leaves no duplicate movements", async () => {
+      const sale = await seedCompletedSale({
+        quantity: 2,
+        stockAfterSale: 10,
+      });
+
+      const salesReturn = await createSalesReturn({
+        saleId: sale._id,
+        items: [{ saleItemId: sale.items[0]._id, quantity: 1 }],
+        createdBy: user._id,
+      });
+
+      const results = await Promise.allSettled([
+        cancelSalesReturn({
+          salesReturnId: salesReturn._id,
+          reason: "Concurrent cancel A",
+          cancelledBy: user._id,
+        }),
+        cancelSalesReturn({
+          salesReturnId: salesReturn._id,
+          reason: "Concurrent cancel B",
+          cancelledBy: user._id,
+        }),
+      ]);
+
+      const fulfilled = results.filter((r) => r.status === "fulfilled");
+      const rejected = results.filter((r) => r.status === "rejected");
+
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+
+      const cancelMovements = await StockMovement.find({
+        type: "sales_return_cancel",
+        referenceId: salesReturn._id,
+      });
+      expect(cancelMovements).toHaveLength(1);
+
+      const stock = await Stock.findOne({ product: product._id });
+      expect(stock.quantity).toBe(10);
     });
   });
 });
