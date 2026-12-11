@@ -10,10 +10,22 @@ const Stock = require("../../src/modules/inventory/models/stock.model");
 const StockMovement = require("../../src/modules/inventory/models/stockMovement.model");
 const Sale = require("../../src/modules/sales/models/sale.model");
 const SalesReturn = require("../../src/modules/salesReturns/models/salesReturn.model");
+const BusinessSettings = require("../../src/modules/settings/models/businessSettings.model");
+const Voucher = require("../../src/modules/vouchers/models/voucher.model");
+const PartyLedger = require("../../src/modules/parties/models/partyLedger.model");
 
 const {
   createStockMovement,
 } = require("../../src/modules/inventory/inventory.service");
+const {
+  createSale,
+  completeSale,
+  cancelSale,
+} = require("../../src/modules/sales/sale.service");
+const {
+  createReceiptVoucher,
+  cancelReceiptVoucher,
+} = require("../../src/modules/vouchers/voucher.service");
 
 const { isValidNewQuantity } = require("../../src/utils/quantity");
 const {
@@ -37,6 +49,15 @@ describe("Sales Return integration tests (Phase 3)", () => {
       replSet: { count: 1, storageEngine: "wiredTiger" },
     });
     await mongoose.connect(replSet.getUri());
+
+    await BusinessSettings.findOneAndUpdate(
+      { profileKey: "default" },
+      {
+        businessName: "SR Test Business",
+        gstRegistrationType: "unregistered",
+      },
+      { upsert: true },
+    );
 
     user = await User.create({
       name: "Admin User",
@@ -79,11 +100,22 @@ describe("Sales Return integration tests (Phase 3)", () => {
       StockMovement.deleteMany({}),
       Sale.deleteMany({}),
       SalesReturn.deleteMany({}),
+      Voucher.deleteMany({}),
+      PartyLedger.deleteMany({}),
     ]);
     await Party.findByIdAndUpdate(customer._id, {
       receivableBalance: 5000,
       payableBalance: 0,
+      stateCode: "",
     });
+    await BusinessSettings.findOneAndUpdate(
+      { profileKey: "default" },
+      {
+        gstRegistrationType: "unregistered",
+        gstin: "",
+        stateCode: "",
+      },
+    );
   });
 
   const seedCompletedSale = async ({
@@ -562,6 +594,7 @@ describe("Sales Return integration tests (Phase 3)", () => {
 
       expect(fulfilled).toHaveLength(1);
       expect(rejected).toHaveLength(1);
+      expect(rejected[0].reason).toMatchObject({ statusCode: 409 });
 
       const cancelMovements = await StockMovement.find({
         type: "sales_return_cancel",
@@ -571,6 +604,823 @@ describe("Sales Return integration tests (Phase 3)", () => {
 
       const stock = await Stock.findOne({ product: product._id });
       expect(stock.quantity).toBe(10);
+    });
+  });
+
+  describe("Financial integrity, credit safeguards, and concurrency", () => {
+    const seedRealCompletedSale = async (quantity, unitPrice = 100) => {
+      const draft = await createSale({
+        customerId: customer._id,
+        items: [{ product: product._id, quantity, unitPrice }],
+        createdBy: user._id,
+      });
+      return completeSale({ saleId: draft._id, performedBy: user._id });
+    };
+
+    test("partially paid sales invoice splits return into receivableReduction and customerCredit and reverses cleanly on cancel", async () => {
+      await Party.findByIdAndUpdate(customer._id, {
+        receivableBalance: 0,
+        payableBalance: 0,
+      });
+      await createStockMovement({
+        productId: product._id,
+        type: "opening",
+        quantity: 10,
+        unitCost: 80,
+        performedBy: user._id,
+      });
+
+      const sale = await seedRealCompletedSale(2, 100);
+      expect(sale.grandTotal).toBe(200);
+
+      await createReceiptVoucher({
+        partyId: customer._id,
+        amount: 120,
+        paymentMethod: "cash",
+        allocationMode: "against_bill",
+        allocations: [
+          {
+            documentType: "sales",
+            documentId: sale._id,
+            allocatedAmount: 120,
+          },
+        ],
+        createdBy: user._id,
+      });
+
+      expect((await Party.findById(customer._id)).receivableBalance).toBe(80);
+
+      const sr = await createSalesReturn({
+        saleId: sale._id,
+        items: [{ saleItemId: sale.items[0]._id, quantity: 2 }],
+        createdBy: user._id,
+      });
+
+      expect(sr.grandTotal).toBe(200);
+      expect(sr.receivableReduction).toBe(80);
+      expect(sr.customerCredit).toBe(120);
+
+      const custAfterReturn = await Party.findById(customer._id);
+      expect(custAfterReturn.receivableBalance).toBe(0);
+      expect(custAfterReturn.payableBalance).toBe(120);
+      expect((await Stock.findOne({ product: product._id })).quantity).toBe(10);
+
+      const postLedgers = await PartyLedger.find({
+        referenceId: sr._id,
+        transactionType: "sales_return",
+      }).lean();
+      expect(postLedgers).toHaveLength(2);
+      expect(
+        postLedgers.some(
+          (l) =>
+            l.balanceType === "receivable" &&
+            l.direction === "decrease" &&
+            l.amount === 80,
+        ),
+      ).toBe(true);
+      expect(
+        postLedgers.some(
+          (l) =>
+            l.balanceType === "payable" &&
+            l.direction === "increase" &&
+            l.amount === 120,
+        ),
+      ).toBe(true);
+
+      const cancelled = await cancelSalesReturn({
+        salesReturnId: sr._id,
+        reason: "Reverse partial-paid return",
+        cancelledBy: user._id,
+      });
+
+      expect(cancelled.status).toBe("cancelled");
+      const custAfterCancel = await Party.findById(customer._id);
+      expect(custAfterCancel.receivableBalance).toBe(80);
+      expect(custAfterCancel.payableBalance).toBe(0);
+      expect((await Stock.findOne({ product: product._id })).quantity).toBe(8);
+
+      const allReturnLedgers = await PartyLedger.find({
+        referenceId: sr._id,
+        transactionType: "sales_return",
+      }).lean();
+      expect(allReturnLedgers).toHaveLength(4);
+      expect(
+        allReturnLedgers.filter(
+          (l) => l.balanceType === "receivable" && l.direction === "increase",
+        ),
+      ).toHaveLength(1);
+      expect(
+        allReturnLedgers.filter(
+          (l) => l.balanceType === "payable" && l.direction === "decrease",
+        ),
+      ).toHaveLength(1);
+    });
+
+    test("fully paid sales invoice creates 100% customerCredit on return and reverses cleanly on cancel", async () => {
+      await Party.findByIdAndUpdate(customer._id, {
+        receivableBalance: 0,
+        payableBalance: 0,
+      });
+      await createStockMovement({
+        productId: product._id,
+        type: "opening",
+        quantity: 10,
+        unitCost: 80,
+        performedBy: user._id,
+      });
+
+      const sale = await seedRealCompletedSale(2, 100);
+      await createReceiptVoucher({
+        partyId: customer._id,
+        amount: 200,
+        paymentMethod: "cash",
+        allocationMode: "against_bill",
+        allocations: [
+          {
+            documentType: "sales",
+            documentId: sale._id,
+            allocatedAmount: 200,
+          },
+        ],
+        createdBy: user._id,
+      });
+
+      const sr = await createSalesReturn({
+        saleId: sale._id,
+        items: [{ saleItemId: sale.items[0]._id, quantity: 1 }],
+        createdBy: user._id,
+      });
+
+      expect(sr.receivableReduction).toBe(0);
+      expect(sr.customerCredit).toBe(100);
+
+      const custAfterReturn = await Party.findById(customer._id);
+      expect(custAfterReturn.receivableBalance).toBe(0);
+      expect(custAfterReturn.payableBalance).toBe(100);
+      expect((await Stock.findOne({ product: product._id })).quantity).toBe(9);
+
+      const postLedgers = await PartyLedger.find({
+        referenceId: sr._id,
+        transactionType: "sales_return",
+      }).lean();
+      expect(postLedgers).toHaveLength(1);
+      expect(postLedgers[0]).toMatchObject({
+        balanceType: "payable",
+        direction: "increase",
+        amount: 100,
+      });
+
+      await cancelSalesReturn({
+        salesReturnId: sr._id,
+        reason: "Reverse full-paid return",
+        cancelledBy: user._id,
+      });
+
+      const custAfterCancel = await Party.findById(customer._id);
+      expect(custAfterCancel.receivableBalance).toBe(0);
+      expect(custAfterCancel.payableBalance).toBe(0);
+      expect((await Stock.findOne({ product: product._id })).quantity).toBe(8);
+
+      const allReturnLedgers = await PartyLedger.find({
+        referenceId: sr._id,
+        transactionType: "sales_return",
+      }).lean();
+      expect(allReturnLedgers).toHaveLength(2);
+    });
+
+    test("blocks cancellation with 409 when simulated payableBalance is below customerCredit", async () => {
+      await Party.findByIdAndUpdate(customer._id, {
+        receivableBalance: 0,
+        payableBalance: 0,
+      });
+      await createStockMovement({
+        productId: product._id,
+        type: "opening",
+        quantity: 10,
+        unitCost: 80,
+        performedBy: user._id,
+      });
+
+      const sale = await seedRealCompletedSale(2, 100);
+      await createReceiptVoucher({
+        partyId: customer._id,
+        amount: 200,
+        paymentMethod: "cash",
+        allocationMode: "against_bill",
+        allocations: [
+          {
+            documentType: "sales",
+            documentId: sale._id,
+            allocatedAmount: 200,
+          },
+        ],
+        createdBy: user._id,
+      });
+
+      const sr = await createSalesReturn({
+        saleId: sale._id,
+        items: [{ saleItemId: sale.items[0]._id, quantity: 1 }],
+        createdBy: user._id,
+      });
+
+      expect(sr.customerCredit).toBe(100);
+      // Simulate customer credit partially consumed/settled.
+      await Party.findByIdAndUpdate(customer._id, { payableBalance: 50 });
+      const ledgerCountBefore = await PartyLedger.countDocuments({
+        party: customer._id,
+      });
+
+      await expect(
+        cancelSalesReturn({
+          salesReturnId: sr._id,
+          reason: "Credit consumed",
+          cancelledBy: user._id,
+        }),
+      ).rejects.toMatchObject({ statusCode: 409 });
+
+      expect((await SalesReturn.findById(sr._id)).status).toBe("posted");
+      expect((await Stock.findOne({ product: product._id })).quantity).toBe(9);
+      expect((await Party.findById(customer._id)).payableBalance).toBe(50);
+      expect((await Party.findById(customer._id)).receivableBalance).toBe(0);
+      expect(await PartyLedger.countDocuments({ party: customer._id })).toBe(
+        ledgerCountBefore,
+      );
+    });
+
+    test("blocks cancellation with 409 when a subsequent customer advance receipt exists", async () => {
+      await Party.findByIdAndUpdate(customer._id, {
+        receivableBalance: 0,
+        payableBalance: 0,
+      });
+      await createStockMovement({
+        productId: product._id,
+        type: "opening",
+        quantity: 10,
+        unitCost: 80,
+        performedBy: user._id,
+      });
+
+      const sale = await seedRealCompletedSale(2, 100);
+      await createReceiptVoucher({
+        partyId: customer._id,
+        amount: 200,
+        paymentMethod: "cash",
+        allocationMode: "against_bill",
+        allocations: [
+          {
+            documentType: "sales",
+            documentId: sale._id,
+            allocatedAmount: 200,
+          },
+        ],
+        createdBy: user._id,
+      });
+
+      const sr = await createSalesReturn({
+        saleId: sale._id,
+        items: [{ saleItemId: sale.items[0]._id, quantity: 1 }],
+        createdBy: user._id,
+      });
+
+      await createReceiptVoucher({
+        partyId: customer._id,
+        amount: 50,
+        paymentMethod: "cash",
+        allocationMode: "advance",
+        createdBy: user._id,
+      });
+
+      const ledgerCountBefore = await PartyLedger.countDocuments({
+        party: customer._id,
+      });
+
+      await expect(
+        cancelSalesReturn({
+          salesReturnId: sr._id,
+          reason: "Blocked by later advance receipt",
+          cancelledBy: user._id,
+        }),
+      ).rejects.toMatchObject({ statusCode: 409 });
+
+      expect((await SalesReturn.findById(sr._id)).status).toBe("posted");
+      expect((await Stock.findOne({ product: product._id })).quantity).toBe(9);
+      expect((await Party.findById(customer._id)).payableBalance).toBe(150);
+      expect((await Party.findById(customer._id)).receivableBalance).toBe(0);
+      expect(await PartyLedger.countDocuments({ party: customer._id })).toBe(
+        ledgerCountBefore,
+      );
+    });
+
+    test("blocks cancellation with 409 when a later Sales Return generated additional customer credit", async () => {
+      await Party.findByIdAndUpdate(customer._id, {
+        receivableBalance: 0,
+        payableBalance: 0,
+      });
+      await createStockMovement({
+        productId: product._id,
+        type: "opening",
+        quantity: 10,
+        unitCost: 80,
+        performedBy: user._id,
+      });
+
+      const sale = await seedRealCompletedSale(2, 100);
+      await createReceiptVoucher({
+        partyId: customer._id,
+        amount: 200,
+        paymentMethod: "cash",
+        allocationMode: "against_bill",
+        allocations: [
+          {
+            documentType: "sales",
+            documentId: sale._id,
+            allocatedAmount: 200,
+          },
+        ],
+        createdBy: user._id,
+      });
+
+      const sr1 = await createSalesReturn({
+        saleId: sale._id,
+        items: [{ saleItemId: sale.items[0]._id, quantity: 1 }],
+        createdBy: user._id,
+      });
+      const sr2 = await createSalesReturn({
+        saleId: sale._id,
+        items: [{ saleItemId: sale.items[0]._id, quantity: 1 }],
+        createdBy: user._id,
+      });
+
+      expect(sr2.customerCredit).toBe(100);
+      const ledgerCountBefore = await PartyLedger.countDocuments({
+        party: customer._id,
+      });
+
+      await expect(
+        cancelSalesReturn({
+          salesReturnId: sr1._id,
+          reason: "Blocked by later return credit",
+          cancelledBy: user._id,
+        }),
+      ).rejects.toMatchObject({ statusCode: 409 });
+
+      expect((await SalesReturn.findById(sr1._id)).status).toBe("posted");
+      expect((await Stock.findOne({ product: product._id })).quantity).toBe(10);
+      expect((await Party.findById(customer._id)).payableBalance).toBe(200);
+      expect((await Party.findById(customer._id)).receivableBalance).toBe(0);
+      expect(await PartyLedger.countDocuments({ party: customer._id })).toBe(
+        ledgerCountBefore,
+      );
+    });
+
+    test("concurrent createSalesReturn calls against the same item prevent over-return", async () => {
+      await Party.findByIdAndUpdate(customer._id, {
+        receivableBalance: 0,
+        payableBalance: 0,
+      });
+      await createStockMovement({
+        productId: product._id,
+        type: "opening",
+        quantity: 10,
+        unitCost: 80,
+        performedBy: user._id,
+      });
+
+      const sale = await seedRealCompletedSale(5, 100);
+
+      const results = await Promise.allSettled([
+        createSalesReturn({
+          saleId: sale._id,
+          items: [{ saleItemId: sale.items[0]._id, quantity: 3 }],
+          createdBy: user._id,
+        }),
+        createSalesReturn({
+          saleId: sale._id,
+          items: [{ saleItemId: sale.items[0]._id, quantity: 3 }],
+          createdBy: user._id,
+        }),
+      ]);
+
+      const fulfilled = results.filter((r) => r.status === "fulfilled");
+      const rejected = results.filter((r) => r.status === "rejected");
+
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      expect(rejected[0].reason).toMatchObject({ statusCode: 409 });
+
+      const postedReturns = await SalesReturn.find({
+        sale: sale._id,
+        status: "posted",
+      }).lean();
+      expect(postedReturns).toHaveLength(1);
+      expect(postedReturns[0].items[0].quantity).toBe(3);
+
+      expect((await Stock.findOne({ product: product._id })).quantity).toBe(8);
+      expect(
+        await StockMovement.countDocuments({ type: "sales_return" }),
+      ).toBe(1);
+      expect((await Party.findById(customer._id)).receivableBalance).toBe(200);
+      expect(
+        await PartyLedger.countDocuments({
+          transactionType: "sales_return",
+          party: customer._id,
+        }),
+      ).toBe(1);
+    });
+  });
+
+  describe("Discount, GST, zero-value, and cancellation safeguards", () => {
+    test("proportionally allocates discount and intra-state CGST/SGST across partial returns", async () => {
+      await BusinessSettings.findOneAndUpdate(
+        { profileKey: "default" },
+        {
+          gstRegistrationType: "regular",
+          gstin: "27ABCDE1234F1Z5",
+          stateCode: "27",
+        },
+      );
+      await Party.findByIdAndUpdate(customer._id, {
+        receivableBalance: 0,
+        payableBalance: 0,
+        stateCode: "27",
+      });
+      await createStockMovement({
+        productId: product._id,
+        type: "opening",
+        quantity: 10,
+        unitCost: 80,
+        performedBy: user._id,
+      });
+
+      const draft = await createSale({
+        customerId: customer._id,
+        items: [
+          {
+            product: product._id,
+            quantity: 2,
+            unitPrice: 1000,
+            discountAmount: 200,
+            gstRate: 18,
+          },
+        ],
+        createdBy: user._id,
+      });
+      const sale = await completeSale({
+        saleId: draft._id,
+        performedBy: user._id,
+      });
+
+      expect(sale.grandTotal).toBe(2124);
+
+      const r1 = await createSalesReturn({
+        saleId: sale._id,
+        items: [{ saleItemId: sale.items[0]._id, quantity: 1 }],
+        createdBy: user._id,
+      });
+
+      expect(r1.subtotal).toBe(1000);
+      expect(r1.discountTotal).toBe(100);
+      expect(r1.taxableAmount).toBe(900);
+      expect(r1.totalCGST).toBe(81);
+      expect(r1.totalSGST).toBe(81);
+      expect(r1.totalIGST).toBe(0);
+      expect(r1.taxTotal).toBe(162);
+      expect(r1.grandTotal).toBe(1062);
+      expect(r1.items[0]).toMatchObject({
+        subtotal: 1000,
+        discountAmount: 100,
+        taxableAmount: 900,
+        cgstAmount: 81,
+        sgstAmount: 81,
+        igstAmount: 0,
+        taxAmount: 162,
+        totalAmount: 1062,
+      });
+
+      const r2 = await createSalesReturn({
+        saleId: sale._id,
+        items: [{ saleItemId: sale.items[0]._id, quantity: 1 }],
+        createdBy: user._id,
+      });
+      expect(r2.grandTotal).toBe(1062);
+      expect(r1.grandTotal + r2.grandTotal).toBe(sale.grandTotal);
+    });
+
+    test("proportionally allocates discount and inter-state IGST on partial return", async () => {
+      await BusinessSettings.findOneAndUpdate(
+        { profileKey: "default" },
+        {
+          gstRegistrationType: "regular",
+          gstin: "27ABCDE1234F1Z5",
+          stateCode: "27",
+        },
+      );
+      await Party.findByIdAndUpdate(customer._id, {
+        receivableBalance: 0,
+        payableBalance: 0,
+        stateCode: "29",
+      });
+      await createStockMovement({
+        productId: product._id,
+        type: "opening",
+        quantity: 10,
+        unitCost: 80,
+        performedBy: user._id,
+      });
+
+      const draft = await createSale({
+        customerId: customer._id,
+        items: [
+          {
+            product: product._id,
+            quantity: 4,
+            unitPrice: 500,
+            discountAmount: 200,
+            gstRate: 18,
+          },
+        ],
+        createdBy: user._id,
+      });
+      const sale = await completeSale({
+        saleId: draft._id,
+        performedBy: user._id,
+      });
+
+      expect(sale.taxType).toBe("inter_state");
+      expect(sale.grandTotal).toBe(2124);
+
+      const sr = await createSalesReturn({
+        saleId: sale._id,
+        items: [{ saleItemId: sale.items[0]._id, quantity: 1 }],
+        createdBy: user._id,
+      });
+
+      expect(sr.subtotal).toBe(500);
+      expect(sr.discountTotal).toBe(50);
+      expect(sr.taxableAmount).toBe(450);
+      expect(sr.totalCGST).toBe(0);
+      expect(sr.totalSGST).toBe(0);
+      expect(sr.totalIGST).toBe(81);
+      expect(sr.taxTotal).toBe(81);
+      expect(sr.grandTotal).toBe(531);
+      expect(sr.items[0]).toMatchObject({
+        subtotal: 500,
+        discountAmount: 50,
+        taxableAmount: 450,
+        cgstAmount: 0,
+        sgstAmount: 0,
+        igstAmount: 81,
+        taxAmount: 81,
+        totalAmount: 531,
+      });
+    });
+
+    test("supports zero-value Sales Return without unnecessary PartyLedger entries", async () => {
+      await Party.findByIdAndUpdate(customer._id, {
+        receivableBalance: 0,
+        payableBalance: 0,
+      });
+      await createStockMovement({
+        productId: product._id,
+        type: "opening",
+        quantity: 10,
+        unitCost: 80,
+        performedBy: user._id,
+      });
+
+      const draft = await createSale({
+        customerId: customer._id,
+        items: [
+          {
+            product: product._id,
+            quantity: 2,
+            unitPrice: 100,
+            discountAmount: 200,
+          },
+        ],
+        createdBy: user._id,
+      });
+      const sale = await completeSale({
+        saleId: draft._id,
+        performedBy: user._id,
+      });
+      expect(sale.grandTotal).toBe(0);
+      expect((await Stock.findOne({ product: product._id })).quantity).toBe(8);
+
+      const sr = await createSalesReturn({
+        saleId: sale._id,
+        items: [{ saleItemId: sale.items[0]._id, quantity: 2 }],
+        createdBy: user._id,
+      });
+
+      expect(sr.grandTotal).toBe(0);
+      expect(sr.receivableReduction).toBe(0);
+      expect(sr.customerCredit).toBe(0);
+      expect((await Stock.findOne({ product: product._id })).quantity).toBe(10);
+
+      const custAfter = await Party.findById(customer._id);
+      expect(custAfter.receivableBalance).toBe(0);
+      expect(custAfter.payableBalance).toBe(0);
+      expect(await PartyLedger.countDocuments({ referenceId: sr._id })).toBe(0);
+    });
+
+    test("blocks Sales Return cancellation with 409 when a subsequent sale movement exists", async () => {
+      await Party.findByIdAndUpdate(customer._id, {
+        receivableBalance: 0,
+        payableBalance: 0,
+      });
+      await createStockMovement({
+        productId: product._id,
+        type: "opening",
+        quantity: 10,
+        unitCost: 80,
+        performedBy: user._id,
+      });
+
+      const d1 = await createSale({
+        customerId: customer._id,
+        items: [{ product: product._id, quantity: 2, unitPrice: 100 }],
+        createdBy: user._id,
+      });
+      const s1 = await completeSale({ saleId: d1._id, performedBy: user._id });
+
+      const sr = await createSalesReturn({
+        saleId: s1._id,
+        items: [{ saleItemId: s1.items[0]._id, quantity: 1 }],
+        createdBy: user._id,
+      });
+      expect((await Stock.findOne({ product: product._id })).quantity).toBe(9);
+
+      const d2 = await createSale({
+        customerId: customer._id,
+        items: [{ product: product._id, quantity: 1, unitPrice: 100 }],
+        createdBy: user._id,
+      });
+      await completeSale({ saleId: d2._id, performedBy: user._id });
+      expect((await Stock.findOne({ product: product._id })).quantity).toBe(8);
+
+      const ledgerCountBefore = await PartyLedger.countDocuments({
+        party: customer._id,
+      });
+      const custBefore = await Party.findById(customer._id);
+
+      await expect(
+        cancelSalesReturn({
+          salesReturnId: sr._id,
+          reason: "Subsequent sale exists",
+          cancelledBy: user._id,
+        }),
+      ).rejects.toMatchObject({ statusCode: 409 });
+
+      expect((await SalesReturn.findById(sr._id)).status).toBe("posted");
+      expect((await Stock.findOne({ product: product._id })).quantity).toBe(8);
+      expect(
+        await StockMovement.countDocuments({
+          type: "sales_return_cancel",
+          referenceId: sr._id,
+        }),
+      ).toBe(0);
+      const custAfter = await Party.findById(customer._id);
+      expect(custAfter.receivableBalance).toBe(custBefore.receivableBalance);
+      expect(custAfter.payableBalance).toBe(custBefore.payableBalance);
+      expect(await PartyLedger.countDocuments({ party: customer._id })).toBe(
+        ledgerCountBefore,
+      );
+    });
+
+    test("blocks Sales Return cancellation with 409 when a subsequent adjustment_out movement exists", async () => {
+      await Party.findByIdAndUpdate(customer._id, {
+        receivableBalance: 0,
+        payableBalance: 0,
+      });
+      await createStockMovement({
+        productId: product._id,
+        type: "opening",
+        quantity: 10,
+        unitCost: 80,
+        performedBy: user._id,
+      });
+
+      const d1 = await createSale({
+        customerId: customer._id,
+        items: [{ product: product._id, quantity: 2, unitPrice: 100 }],
+        createdBy: user._id,
+      });
+      const s1 = await completeSale({ saleId: d1._id, performedBy: user._id });
+
+      const sr = await createSalesReturn({
+        saleId: s1._id,
+        items: [{ saleItemId: s1.items[0]._id, quantity: 1 }],
+        createdBy: user._id,
+      });
+      expect((await Stock.findOne({ product: product._id })).quantity).toBe(9);
+
+      await createStockMovement({
+        productId: product._id,
+        type: "adjustment_out",
+        quantity: 1,
+        performedBy: user._id,
+      });
+      expect((await Stock.findOne({ product: product._id })).quantity).toBe(8);
+
+      const ledgerCountBefore = await PartyLedger.countDocuments({
+        party: customer._id,
+      });
+      const custBefore = await Party.findById(customer._id);
+
+      await expect(
+        cancelSalesReturn({
+          salesReturnId: sr._id,
+          reason: "Subsequent adjustment_out exists",
+          cancelledBy: user._id,
+        }),
+      ).rejects.toMatchObject({ statusCode: 409 });
+
+      expect((await SalesReturn.findById(sr._id)).status).toBe("posted");
+      expect((await Stock.findOne({ product: product._id })).quantity).toBe(8);
+      expect(
+        await StockMovement.countDocuments({
+          type: "sales_return_cancel",
+          referenceId: sr._id,
+        }),
+      ).toBe(0);
+      const custAfter = await Party.findById(customer._id);
+      expect(custAfter.receivableBalance).toBe(custBefore.receivableBalance);
+      expect(custAfter.payableBalance).toBe(custBefore.payableBalance);
+      expect(await PartyLedger.countDocuments({ party: customer._id })).toBe(
+        ledgerCountBefore,
+      );
+    });
+
+    test("posted Sales Return blocks cancelSale and cancelReceiptVoucher with 409", async () => {
+      await Party.findByIdAndUpdate(customer._id, {
+        receivableBalance: 0,
+        payableBalance: 0,
+      });
+      await createStockMovement({
+        productId: product._id,
+        type: "opening",
+        quantity: 10,
+        unitCost: 80,
+        performedBy: user._id,
+      });
+
+      const draft = await createSale({
+        customerId: customer._id,
+        items: [{ product: product._id, quantity: 2, unitPrice: 100 }],
+        createdBy: user._id,
+      });
+      const sale = await completeSale({
+        saleId: draft._id,
+        performedBy: user._id,
+      });
+
+      const voucher = await createReceiptVoucher({
+        partyId: customer._id,
+        amount: 100,
+        paymentMethod: "cash",
+        allocationMode: "against_bill",
+        allocations: [
+          {
+            documentType: "sales",
+            documentId: sale._id,
+            allocatedAmount: 100,
+          },
+        ],
+        createdBy: user._id,
+      });
+
+      const sr = await createSalesReturn({
+        saleId: sale._id,
+        items: [{ saleItemId: sale.items[0]._id, quantity: 1 }],
+        createdBy: user._id,
+      });
+
+      expect((await Stock.findOne({ product: product._id })).quantity).toBe(9);
+      expect((await Party.findById(customer._id)).receivableBalance).toBe(0);
+
+      await expect(
+        cancelSale({
+          saleId: sale._id,
+          reason: "Should be blocked by posted SalesReturn",
+          cancelledBy: user._id,
+        }),
+      ).rejects.toMatchObject({ statusCode: 409 });
+
+      await expect(
+        cancelReceiptVoucher({
+          voucherId: voucher._id,
+          reason: "Should be blocked by posted SalesReturn",
+          cancelledBy: user._id,
+        }),
+      ).rejects.toMatchObject({ statusCode: 409 });
+
+      expect((await Sale.findById(sale._id)).status).toBe("completed");
+      expect((await Voucher.findById(voucher._id)).status).toBe("posted");
+      expect((await SalesReturn.findById(sr._id)).status).toBe("posted");
+      expect((await Stock.findOne({ product: product._id })).quantity).toBe(9);
+      expect((await Party.findById(customer._id)).receivableBalance).toBe(0);
+      expect((await Party.findById(customer._id)).payableBalance).toBe(0);
     });
   });
 });

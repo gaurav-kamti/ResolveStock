@@ -447,7 +447,7 @@ const receivePurchase = async ({ purchaseId, performedBy }) => {
           item.taxableAmount + nonRecoverableTax + additionalCostAllocated,
         );
 
-        const unitCost = roundMoney(totalInventoryCost / item.quantity);
+        const unitCost = totalInventoryCost / item.quantity;
 
         await createStockMovement({
           productId: item.product,
@@ -608,7 +608,6 @@ const cancelPurchase = async ({ purchaseId, reason = "", performedBy }) => {
           party: supplier._id,
           voucherType: "payment",
           status: "posted",
-          createdAt: { $gte: purchase.receivedAt },
           allocations: {
             $elemMatch: {
               documentType: "purchase",
@@ -629,7 +628,7 @@ const cancelPurchase = async ({ purchaseId, reason = "", performedBy }) => {
         }
 
         // Prevent the supplier payable balance from becoming negative.
-        if (supplier.payableBalance < purchaseAmount) {
+        if (roundMoney(supplier.payableBalance) < purchaseAmount) {
           throw new ApiError(
             409,
             "Purchase cannot be cancelled because the supplier payable balance is insufficient. Review supplier payments or adjustments first.",

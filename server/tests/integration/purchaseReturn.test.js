@@ -22,6 +22,7 @@ const {
 } = require("../../src/modules/purchaseReturns/purchaseReturn.service");
 const {
   createPaymentVoucher,
+  applyAdvanceAdjustment,
 } = require("../../src/modules/vouchers/voucher.service");
 
 describe("Purchase Return service integration tests (Phase 6)", () => {
@@ -380,6 +381,296 @@ describe("Purchase Return service integration tests (Phase 6)", () => {
     expect((await Stock.findOne({ product: product._id })).quantity).toBe(0);
     expect(
       await StockMovement.countDocuments({ type: "purchase_return_cancel" }),
+    ).toBe(0);
+  });
+
+  test("blocks cancellation when a later Payment Voucher supplier advance exists", async () => {
+    const purchase = await seedReceivedPurchase(1, 100);
+
+    await createPaymentVoucher({
+      partyId: supplier._id,
+      amount: 100,
+      paymentMethod: "cash",
+      allocationMode: "against_bill",
+      allocations: [
+        {
+          documentType: "purchase",
+          documentId: purchase._id,
+          allocatedAmount: 100,
+        },
+      ],
+      createdBy: user._id,
+    });
+
+    const pr = await createPurchaseReturn({
+      purchaseId: purchase._id,
+      items: [{ purchaseItemId: purchase.items[0]._id, quantity: 1 }],
+      performedBy: user._id,
+    });
+
+    expect(pr.supplierCredit).toBe(100);
+
+    const advanceVoucher = await createPaymentVoucher({
+      partyId: supplier._id,
+      amount: 25,
+      paymentMethod: "cash",
+      allocationMode: "advance",
+      allocations: [],
+      createdBy: user._id,
+    });
+
+    // Ensure deterministic chronological ordering in this test.
+    await Voucher.collection.updateOne(
+      { _id: advanceVoucher._id },
+      {
+        $set: {
+          createdAt: new Date(pr.createdAt.getTime() + 1000),
+        },
+      },
+    );
+
+    await expect(
+      cancelPurchaseReturn({
+        returnId: pr._id,
+        reason: "Test later supplier advance",
+        performedBy: user._id,
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    expect((await PurchaseReturn.findById(pr._id)).status).toBe("posted");
+    expect((await Party.findById(supplier._id)).receivableBalance).toBe(125);
+    expect(
+      await StockMovement.countDocuments({
+        type: "purchase_return_cancel",
+        referenceId: pr._id,
+      }),
+    ).toBe(0);
+  });
+
+  test("allows cancellation when an older supplier advance is adjusted later and sufficient credit remains", async () => {
+    // 1. Create and settle the original purchase.
+    const purchase = await seedReceivedPurchase(1, 100);
+
+    await createPaymentVoucher({
+      partyId: supplier._id,
+      amount: 100,
+      paymentMethod: "cash",
+      allocationMode: "against_bill",
+      allocations: [
+        {
+          documentType: "purchase",
+          documentId: purchase._id,
+          allocatedAmount: 100,
+        },
+      ],
+      createdBy: user._id,
+    });
+
+    // 2. Create an advance voucher BEFORE the Purchase Return.
+    const advanceVoucher = await createPaymentVoucher({
+      partyId: supplier._id,
+      amount: 25,
+      paymentMethod: "cash",
+      allocationMode: "advance",
+      allocations: [],
+      createdBy: user._id,
+    });
+
+    // 3. Create Purchase Return and generate ₹100 supplier credit.
+    const pr = await createPurchaseReturn({
+      purchaseId: purchase._id,
+      items: [{ purchaseItemId: purchase.items[0]._id, quantity: 1 }],
+      performedBy: user._id,
+    });
+
+    expect(pr.supplierCredit).toBe(100);
+
+    // 4. Create another purchase to adjust the older advance against.
+    const anotherPurchase = await seedReceivedPurchase(1, 50);
+
+    // 5. Adjust the older advance AFTER the Purchase Return.
+    await applyAdvanceAdjustment({
+      voucherId: advanceVoucher._id,
+      documentId: anotherPurchase._id,
+      amount: 25,
+      performedBy: user._id,
+    });
+
+    // The ₹25 older advance is used. The ₹100 Purchase Return credit remains.
+    const supplierAfterAdjustment = await Party.findById(supplier._id);
+    expect(supplierAfterAdjustment.receivableBalance).toBe(100);
+
+    // 6. Cancellation should succeed because sufficient credit remains.
+    const cancelledPR = await cancelPurchaseReturn({
+      returnId: pr._id,
+      reason: "Test cancellation after older advance adjustment",
+      performedBy: user._id,
+    });
+
+    expect(cancelledPR.status).toBe("cancelled");
+
+    const finalSupplier = await Party.findById(supplier._id);
+    expect(finalSupplier.receivableBalance).toBe(0);
+    expect(finalSupplier.payableBalance).toBe(25);
+
+    expect(
+      await StockMovement.countDocuments({
+        type: "purchase_return_cancel",
+        referenceId: pr._id,
+      }),
+    ).toBe(1);
+  });
+
+  test("blocks cancellation when a later Purchase Return generated supplier credit", async () => {
+    const firstPurchase = await seedReceivedPurchase(1, 100);
+
+    await createPaymentVoucher({
+      partyId: supplier._id,
+      amount: 100,
+      paymentMethod: "cash",
+      allocationMode: "against_bill",
+      allocations: [
+        {
+          documentType: "purchase",
+          documentId: firstPurchase._id,
+          allocatedAmount: 100,
+        },
+      ],
+      createdBy: user._id,
+    });
+
+    const firstReturn = await createPurchaseReturn({
+      purchaseId: firstPurchase._id,
+      items: [{ purchaseItemId: firstPurchase.items[0]._id, quantity: 1 }],
+      performedBy: user._id,
+    });
+
+    expect(firstReturn.supplierCredit).toBe(100);
+
+    const secondPurchase = await seedReceivedPurchase(1, 100);
+
+    await createPaymentVoucher({
+      partyId: supplier._id,
+      amount: 100,
+      paymentMethod: "cash",
+      allocationMode: "against_bill",
+      allocations: [
+        {
+          documentType: "purchase",
+          documentId: secondPurchase._id,
+          allocatedAmount: 100,
+        },
+      ],
+      createdBy: user._id,
+    });
+
+    const secondReturn = await createPurchaseReturn({
+      purchaseId: secondPurchase._id,
+      items: [{ purchaseItemId: secondPurchase.items[0]._id, quantity: 1 }],
+      performedBy: user._id,
+    });
+
+    expect(secondReturn.supplierCredit).toBe(100);
+
+    // Ensure deterministic chronological ordering.
+    await PurchaseReturn.collection.updateOne(
+      { _id: secondReturn._id },
+      {
+        $set: {
+          createdAt: new Date(firstReturn.createdAt.getTime() + 1000),
+        },
+      },
+    );
+
+    await expect(
+      cancelPurchaseReturn({
+        returnId: firstReturn._id,
+        reason: "Test later Purchase Return credit",
+        performedBy: user._id,
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    expect((await PurchaseReturn.findById(firstReturn._id)).status).toBe(
+      "posted",
+    );
+
+    expect((await Party.findById(supplier._id)).receivableBalance).toBe(200);
+  });
+
+  test("rejects cancellation when original purchase return stock movement is missing", async () => {
+    const purchase = await seedReceivedPurchase(4, 100);
+
+    const pr = await createPurchaseReturn({
+      purchaseId: purchase._id,
+      items: [{ purchaseItemId: purchase.items[0]._id, quantity: 1.5 }],
+      performedBy: user._id,
+    });
+
+    await StockMovement.deleteOne({
+      type: "purchase_return",
+      referenceId: pr._id,
+    });
+
+    await expect(
+      cancelPurchaseReturn({
+        returnId: pr._id,
+        reason: "Test missing original movement",
+        performedBy: user._id,
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    expect((await PurchaseReturn.findById(pr._id)).status).toBe("posted");
+    expect((await Stock.findOne({ product: product._id })).quantity).toBe(2.5);
+
+    expect(
+      await StockMovement.countDocuments({
+        type: "purchase_return_cancel",
+        referenceId: pr._id,
+      }),
+    ).toBe(0);
+  });
+
+  test("rejects cancellation when original stock movement quantity does not match return quantity", async () => {
+    const purchase = await seedReceivedPurchase(4, 100);
+
+    const pr = await createPurchaseReturn({
+      purchaseId: purchase._id,
+      items: [{ purchaseItemId: purchase.items[0]._id, quantity: 1.5 }],
+      performedBy: user._id,
+    });
+
+    const originalMovement = await StockMovement.findOne({
+      type: "purchase_return",
+      referenceId: pr._id,
+    });
+
+    expect(originalMovement).not.toBeNull();
+
+    await StockMovement.collection.updateOne(
+      { _id: originalMovement._id },
+      {
+        $set: {
+          quantity: originalMovement.quantity + 1,
+        },
+      },
+    );
+
+    await expect(
+      cancelPurchaseReturn({
+        returnId: pr._id,
+        reason: "Test incorrect original movement quantity",
+        performedBy: user._id,
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    expect((await PurchaseReturn.findById(pr._id)).status).toBe("posted");
+    expect((await Stock.findOne({ product: product._id })).quantity).toBe(2.5);
+
+    expect(
+      await StockMovement.countDocuments({
+        type: "purchase_return_cancel",
+        referenceId: pr._id,
+      }),
     ).toBe(0);
   });
 

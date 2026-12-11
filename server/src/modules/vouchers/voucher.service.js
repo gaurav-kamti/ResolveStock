@@ -1129,7 +1129,7 @@ const applyAdvanceAdjustment = async ({
         { session, ordered: true },
       );
 
-      updatedVoucher = voucher; 
+      updatedVoucher = voucher;
     });
 
     return updatedVoucher;
@@ -1383,6 +1383,20 @@ const cancelPaymentVoucher = async ({ voucherId, reason, cancelledBy }) => {
         );
       }
 
+      // Record reversal history for allocated purchase documents.
+      for (const item of voucher.allocations) {
+        voucher.allocationHistory.push({
+          action: "reversed",
+          documentType: item.documentType,
+          documentId: item.documentId,
+          documentNumber: item.documentNumber,
+          amount: roundMoney(item.allocatedAmount),
+          performedBy: cancelledBy,
+          performedAt: cancellationDate,
+          note: reason,
+        });
+      }
+
       // Mark the original voucher as cancelled.
       voucher.status = "cancelled";
       voucher.cancelledAt = cancellationDate;
@@ -1535,6 +1549,20 @@ const cancelReceiptVoucher = async ({ voucherId, reason, cancelledBy }) => {
           ],
           { session },
         );
+      }
+
+      // Record reversal history for allocated sales invoices.
+      for (const item of voucher.allocations) {
+        voucher.allocationHistory.push({
+          action: "reversed",
+          documentType: item.documentType,
+          documentId: item.documentId,
+          documentNumber: item.documentNumber,
+          amount: roundMoney(item.allocatedAmount),
+          performedBy: cancelledBy,
+          performedAt: cancellationDate,
+          note: reason,
+        });
       }
 
       // Mark the original voucher as cancelled.

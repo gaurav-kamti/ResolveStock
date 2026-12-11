@@ -8,6 +8,7 @@ const Unit = require("../units/models/unit.model");
 
 const PurchaseReturn = require("./models/purchaseReturn.model");
 const PurchaseReturnCounter = require("./models/purchaseReturnCounter.model");
+const StockMovement = require("../inventory/models/stockMovement.model");
 
 const { createStockMovement } = require("../inventory/inventory.service");
 const {
@@ -16,7 +17,6 @@ const {
   cmpQty,
   toMicroUnits,
   fromMicroUnits,
-  isValidNewQuantity,
   isValidInternalQuantity,
   isValidQuantityForUnit,
   getUnitMaxDecimals,
@@ -245,9 +245,9 @@ const createPurchaseReturn = async ({
           toMicroUnits(requestedItem.quantity),
         );
 
-        const unitDoc =
-          unitsById.get(originalItem.unit?.toString()) ||
-          { symbol: originalItem.unitSymbol };
+        const unitDoc = unitsById.get(originalItem.unit?.toString()) || {
+          symbol: originalItem.unitSymbol,
+        };
 
         if (!isValidQuantityForUnit(returnQuantity, unitDoc)) {
           const maxDecimals = getUnitMaxDecimals(unitDoc);
@@ -709,6 +709,96 @@ const cancelPurchaseReturn = async ({ returnId, reason, performedBy }) => {
 
       if (!supplier) {
         throw new ApiError(404, "Purchase supplier not found.");
+      }
+
+      // Prevent cancellation from consuming later supplier credits.
+      if (purchaseReturn.supplierCredit > 0) {
+        // Check for later supplier advances or restored advance credits.
+        const laterSupplierAdvance = await Voucher.findOne({
+          voucherType: "payment",
+          party: purchaseReturn.supplier,
+          status: "posted",
+          $or: [
+            {
+              unallocatedAmount: { $gt: 0 },
+              createdAt: { $gt: purchaseReturn.createdAt },
+            },
+            {
+              unallocatedAmount: { $gt: 0 },
+              allocationHistory: {
+                $elemMatch: {
+                  action: "reversed",
+                  performedAt: { $gt: purchaseReturn.createdAt },
+                },
+              },
+            },
+          ],
+        })
+          .session(session)
+          .lean();
+
+        // A later Purchase Return may have generated additional supplier credit.
+        const laterReturnCredit = await PurchaseReturn.findOne({
+          _id: { $ne: purchaseReturn._id },
+          supplier: purchaseReturn.supplier,
+          status: "posted",
+          supplierCredit: { $gt: 0 },
+          createdAt: { $gt: purchaseReturn.createdAt },
+        })
+          .session(session)
+          .lean();
+
+        if (laterSupplierAdvance || laterReturnCredit) {
+          throw new ApiError(
+            409,
+            "This Purchase Return cannot be cancelled while later supplier credits or advance adjustments exist. Reverse the later transactions first.",
+          );
+        }
+      }
+
+      // Verify original stock movements before restoring returned stock.
+      const returnedQuantities = new Map();
+
+      for (const item of purchaseReturn.items) {
+        const productId = item.product.toString();
+
+        const currentQuantity = returnedQuantities.get(productId) || 0;
+
+        returnedQuantities.set(
+          productId,
+          addQty(currentQuantity, item.quantity),
+        );
+      }
+
+      for (const [productId, returnedQuantity] of returnedQuantities) {
+        const originalMovements = await StockMovement.find({
+          product: productId,
+          type: "purchase_return",
+          direction: "out",
+          referenceType: "purchase_return",
+          referenceId: purchaseReturn._id,
+        })
+          .session(session)
+          .lean();
+
+        if (originalMovements.length === 0) {
+          throw new ApiError(
+            409,
+            `Original stock movement not found for product ${productId}.`,
+          );
+        }
+
+        const originalQuantity = originalMovements.reduce(
+          (total, movement) => addQty(total, movement.quantity),
+          0,
+        );
+
+        if (cmpQty(originalQuantity, returnedQuantity) !== 0) {
+          throw new ApiError(
+            409,
+            `Original stock movement quantity does not match Purchase Return for product ${productId}.`,
+          );
+        }
       }
 
       // Restore returned stock using the exact cost removed originally.

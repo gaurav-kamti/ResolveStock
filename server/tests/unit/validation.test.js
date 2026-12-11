@@ -17,6 +17,13 @@ const {
   createSalesReturnSchema,
 } = require("../../src/modules/salesReturns/salesReturn.validation");
 
+const {
+  createVoucherSchema,
+  getVouchersSchema,
+  cancelVoucherSchema,
+  applyAdvanceAdjustmentSchema,
+} = require("../../src/modules/vouchers/voucher.validation");
+
 const oid = "507f1f77bcf86cd799439011";
 
 const validValues = [1, 1.5, 1.25, 0.01];
@@ -164,6 +171,314 @@ describe("Module Zod quantity validation (Phase 4)", () => {
       expect(parseSalesReturn(1.25).success).toBe(true);
       expect(parseSalesReturn(0.1234567).success).toBe(false);
       expect(parseSalesReturn(0).success).toBe(false);
+    });
+  });
+
+  describe("Voucher Zod validation", () => {
+    const parseCreateVoucher = (body) =>
+      createVoucherSchema.safeParse({
+        body,
+        params: {},
+        query: {},
+      });
+
+    const baseVoucher = {
+      voucherType: "receipt",
+      party: oid,
+      amount: 100,
+      paymentMethod: "cash",
+      allocationMode: "advance",
+    };
+
+    const parseAdjustment = (body, voucherId = oid) =>
+      applyAdvanceAdjustmentSchema.safeParse({
+        body,
+        params: { voucherId },
+        query: {},
+      });
+
+    test("accepts valid Receipt and Payment advance vouchers", () => {
+      expect(parseCreateVoucher(baseVoucher).success).toBe(true);
+
+      expect(
+        parseCreateVoucher({
+          ...baseVoucher,
+          voucherType: "payment",
+        }).success,
+      ).toBe(true);
+    });
+
+    test("accepts matching against_bill allocations for both voucher types", () => {
+      const receipt = parseCreateVoucher({
+        ...baseVoucher,
+        amount: 100,
+        allocationMode: "against_bill",
+        allocations: [
+          {
+            documentType: "sales",
+            documentId: oid,
+            allocatedAmount: 100,
+          },
+        ],
+      });
+
+      const payment = parseCreateVoucher({
+        ...baseVoucher,
+        voucherType: "payment",
+        amount: 100,
+        allocationMode: "against_bill",
+        allocations: [
+          {
+            documentType: "purchase",
+            documentId: oid,
+            allocatedAmount: 100,
+          },
+        ],
+      });
+
+      expect(receipt.success).toBe(true);
+      expect(payment.success).toBe(true);
+    });
+
+    test.each([0, -1, NaN, Infinity, "100"])(
+      "rejects invalid voucher amount %p",
+      (amount) => {
+        expect(
+          parseCreateVoucher({
+            ...baseVoucher,
+            amount,
+          }).success,
+        ).toBe(false);
+      },
+    );
+
+    test("requires allocations for against_bill mode", () => {
+      expect(
+        parseCreateVoucher({
+          ...baseVoucher,
+          allocationMode: "against_bill",
+        }).success,
+      ).toBe(false);
+    });
+
+    test.each(["advance", "on_account"])(
+      "rejects manual allocations in %s mode",
+      (allocationMode) => {
+        expect(
+          parseCreateVoucher({
+            ...baseVoucher,
+            allocationMode,
+            allocations: [
+              {
+                documentType: "sales",
+                documentId: oid,
+                allocatedAmount: 100,
+              },
+            ],
+          }).success,
+        ).toBe(false);
+      },
+    );
+
+    test("rejects wrong document types for Receipt and Payment vouchers", () => {
+      const wrongReceipt = parseCreateVoucher({
+        ...baseVoucher,
+        allocationMode: "against_bill",
+        allocations: [
+          {
+            documentType: "purchase",
+            documentId: oid,
+            allocatedAmount: 100,
+          },
+        ],
+      });
+
+      const wrongPayment = parseCreateVoucher({
+        ...baseVoucher,
+        voucherType: "payment",
+        allocationMode: "against_bill",
+        allocations: [
+          {
+            documentType: "sales",
+            documentId: oid,
+            allocatedAmount: 100,
+          },
+        ],
+      });
+
+      expect(wrongReceipt.success).toBe(false);
+      expect(wrongPayment.success).toBe(false);
+    });
+
+    test("rejects duplicate document allocations", () => {
+      const result = parseCreateVoucher({
+        ...baseVoucher,
+        amount: 100,
+        allocationMode: "against_bill",
+        allocations: [
+          {
+            documentType: "sales",
+            documentId: oid,
+            allocatedAmount: 50,
+          },
+          {
+            documentType: "sales",
+            documentId: oid,
+            allocatedAmount: 50,
+          },
+        ],
+      });
+
+      expect(result.success).toBe(false);
+    });
+
+    test("rejects allocation totals that do not match voucher amount", () => {
+      const result = parseCreateVoucher({
+        ...baseVoucher,
+        amount: 100,
+        allocationMode: "against_bill",
+        allocations: [
+          {
+            documentType: "sales",
+            documentId: oid,
+            allocatedAmount: 99,
+          },
+        ],
+      });
+
+      expect(result.success).toBe(false);
+    });
+
+    test("rejects invalid allocation amounts", () => {
+      for (const allocatedAmount of [0, -1, NaN, Infinity, "100"]) {
+        const result = parseCreateVoucher({
+          ...baseVoucher,
+          allocationMode: "against_bill",
+          allocations: [
+            {
+              documentType: "sales",
+              documentId: oid,
+              allocatedAmount,
+            },
+          ],
+        });
+
+        expect(result.success).toBe(false);
+      }
+    });
+
+    test("requires a cheque number for cheque payments", () => {
+      const result = parseCreateVoucher({
+        ...baseVoucher,
+        voucherType: "payment",
+        paymentMethod: "cheque",
+      });
+
+      expect(result.success).toBe(false);
+    });
+
+    test("accepts valid voucher listing filters", () => {
+      const result = getVouchersSchema.safeParse({
+        body: {},
+        params: {},
+        query: {
+          page: "1",
+          limit: "20",
+          voucherType: "receipt",
+          status: "posted",
+          startDate: "2026-01-01",
+          endDate: "2026-12-31",
+        },
+      });
+
+      expect(result.success).toBe(true);
+    });
+
+    test("rejects invalid voucher listing dates", () => {
+      const result = getVouchersSchema.safeParse({
+        body: {},
+        params: {},
+        query: {
+          startDate: "2026-13-45",
+        },
+      });
+
+      expect(result.success).toBe(false);
+    });
+
+    test("accepts and trims a valid cancellation reason", () => {
+      const result = cancelVoucherSchema.safeParse({
+        body: { reason: "  Customer requested cancellation  " },
+        params: { voucherId: oid },
+        query: {},
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.data.body.reason).toBe("Customer requested cancellation");
+    });
+
+    test.each(["", "   ", "x".repeat(501)])(
+      "rejects invalid cancellation reason",
+      (reason) => {
+        const result = cancelVoucherSchema.safeParse({
+          body: { reason },
+          params: { voucherId: oid },
+          query: {},
+        });
+
+        expect(result.success).toBe(false);
+      },
+    );
+
+    test("accepts a valid advance adjustment and defaults note to empty", () => {
+      const result = parseAdjustment({
+        documentId: oid,
+        amount: 100,
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.data.body.note).toBe("");
+    });
+
+    test.each([0, -1, NaN, Infinity, "100"])(
+      "rejects invalid adjustment amount %p",
+      (amount) => {
+        expect(
+          parseAdjustment({
+            documentId: oid,
+            amount,
+          }).success,
+        ).toBe(false);
+      },
+    );
+
+    test("rejects invalid adjustment document and voucher IDs", () => {
+      expect(
+        parseAdjustment({
+          documentId: "invalid-id",
+          amount: 100,
+        }).success,
+      ).toBe(false);
+
+      expect(
+        parseAdjustment(
+          {
+            documentId: oid,
+            amount: 100,
+          },
+          "invalid-id",
+        ).success,
+      ).toBe(false);
+    });
+
+    test("rejects adjustment notes longer than 500 characters", () => {
+      const result = parseAdjustment({
+        documentId: oid,
+        amount: 100,
+        note: "x".repeat(501),
+      });
+
+      expect(result.success).toBe(false);
     });
   });
 });
